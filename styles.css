@@ -1346,6 +1346,165 @@ button, input, textarea, select {
   white-space: pre-wrap;
 }
 
+/* Knowledge Card UI */
+.kcard-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--primary);
+  margin: 2px 0 8px;
+  letter-spacing: -0.01em;
+}
+
+.kcard-browse-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--primary);
+  margin-bottom: 4px;
+}
+
+.kcard-cover {
+  border: 1.5px dashed var(--border-strong);
+  background: linear-gradient(135deg, var(--bg-subtle) 0%, var(--primary-soft) 100%);
+  border-radius: var(--radius-md);
+  padding: 26px 18px;
+  text-align: center;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.kcard-cover:hover {
+  border-color: var(--primary);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
+}
+
+.kcard-cover-icon {
+  font-size: 28px;
+  line-height: 1;
+}
+
+.kcard-cover-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.kcard-cover-sub {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  max-width: 480px;
+}
+
+.kcard-back {
+  border-color: var(--border-strong);
+  background: var(--bg-subtle);
+}
+
+.kcard-sublabel {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--primary);
+  margin-bottom: 6px;
+}
+
+.kcard-points {
+  margin-top: 12px;
+  padding: 11px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.kcard-point-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--text);
+}
+
+.kcard-point-list.compact {
+  margin-top: 6px;
+  font-size: 13px;
+  gap: 3px;
+}
+
+.kcard-explain {
+  margin-top: 12px;
+  padding: 11px 14px;
+  background: var(--info-soft);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--text);
+}
+
+.kcard-explain-line + .kcard-explain-line {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+
+.kcard-related-box {
+  margin-top: 12px;
+  padding: 11px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.kcard-related-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.kcard-related-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kcard-related-chip {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.kcard-related-chip:hover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.kcard-related-stem {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
 .self-rate-bar {
   display: flex;
   flex-wrap: wrap;

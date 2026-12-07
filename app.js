@@ -9,7 +9,7 @@
     single: { label: "单选题", tagClass: "tag-single", desc: "每题1个正确答案，已对照2023版教材校订" },
     multiple: { label: "多选题", tagClass: "tag-multiple", desc: "支持4项与5项多选，漏选错选均有提示" },
     judge: { label: "判断题", tagClass: "tag-judge", desc: "已去重并核对2023版教材解析" },
-    short: { label: "简答与问答", tagClass: "tag-short", desc: "记忆卡片模式，支持默写自测与掌握度分级" },
+    short: { label: "知识卡片", tagClass: "tag-short", desc: "高频综合考点精讲，含核心结论、教材解析与客观题陷阱" },
   };
 
   const CHAPTERS = [
@@ -212,7 +212,7 @@
     if (on.length === 4) return "";
     if (on.length === 3 && !secMap.multiple) return "（不含多选）";
     if (on.length === 3 && !secMap.short) return "（仅客观题）";
-    const shortNames = { single: "单选", multiple: "多选", judge: "判断", short: "简答" };
+    const shortNames = { single: "单选", multiple: "多选", judge: "判断", short: "知识卡片" };
     return `（${on.map((k) => shortNames[k]).join("+")}）`;
   }
 
@@ -1051,14 +1051,14 @@
               ["single", "单选"],
               ["multiple", "多选"],
               ["judge", "判断"],
-              ["short", "简答"],
+              ["short", "知识卡片"],
             ]
               .map(
                 ([k, lbl]) =>
-                  `<button class="type-chip ${enabledMap[k] ? "active" : ""}" data-home-sec-toggle="${k}" title="点击开启或避开${lbl}题">${enabledMap[k] ? "✓" : "+"} ${lbl}</button>`
+                  `<button class="type-chip ${enabledMap[k] ? "active" : ""}" data-home-sec-toggle="${k}" title="点击开启或避开${lbl}">${enabledMap[k] ? "✓" : "+"} ${lbl}</button>`
               )
               .join("")}
-            <button class="type-preset-btn" data-home-sec-preset="no-multiple" title="只刷单选、判断、简答，避开多选题">避开多选</button>
+            <button class="type-preset-btn" data-home-sec-preset="no-multiple" title="只刷单选、判断与知识卡片，避开多选题">避开多选</button>
             <button class="type-preset-btn" data-home-sec-preset="objective" title="只刷单选、多选、判断">仅客观题</button>
             ${filterSuffix ? `<button class="type-preset-btn" data-home-sec-preset="all">恢复全选</button>` : ""}
           </div>
@@ -1291,7 +1291,7 @@
         const p = btn.dataset.homeSecPreset;
         if (p === "no-multiple") {
           store.settings.enabledSections = { single: true, multiple: false, judge: true, short: true };
-          showToast("已切换为：避开多选（单选 + 判断 + 简答）");
+          showToast("已切换为：避开多选（单选 + 判断 + 知识卡片）");
         } else if (p === "objective") {
           store.settings.enabledSections = { single: true, multiple: true, judge: true, short: false };
           showToast("已切换为：仅客观题（单选 + 多选 + 判断）");
@@ -1617,35 +1617,92 @@
       const statsStripHtml = showAnswer ? buildQuestionStatsStripHtml(q, displayedOpts) : "";
       const isDoubtShort = Boolean(store.doubts && store.doubts[qId]);
       const diShort = remoteStats.available ? getDoubtInfo(qId) : null;
-      bodyHtml = `
-        <textarea class="short-scratch" id="shortScratchInput" placeholder="先在脑海中回忆核心要点，也可以在这里随手默写关键词（可选）...">${escHtml(pState.draft || "")}</textarea>
-        ${
-          !showAnswer
-            ? `<div class="submit-row">
-                 <span class="hint-text">先主动回忆，再核对参考答案效果更好（按 Space / Enter 显示答案）</span>
-                 <button class="btn btn-primary" id="revealShortBtn">👁 显示参考答案</button>
-               </div>`
-            : `<div class="short-answer-box">
-                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
-                   <div class="short-answer-label" style="margin:0;">参考答案</div>
-                   <button class="btn btn-sm doubt-btn ${isDoubtShort ? "active" : ""}" id="doubtQuestionBtn" title="觉得本题答案或解析有误？点击标记存疑">
-                     ${isDoubtShort ? "🚩 已存疑" : "🚩 答案存疑"}${diShort ? ` (${diShort.pct}%)` : ""}
-                   </button>
-                 </div>
-                 ${statsStripHtml}
-                 <div class="short-answer-text">${escHtml(q.answerText)}</div>
-                 ${q.source ? `<div style="margin-top:10px;"><span class="source-line">📖 课本来源：${escHtml(q.source)}</span></div>` : ""}
-                 ${q.explanation ? `<div class="feedback-explain" style="margin-top:4px;"><strong>💡 考点点拨：</strong>${escHtml(q.explanation)}</div>` : ""}
-                 ${q.extra ? `<div class="feedback-extra">补充来源：${escHtml(q.extra)}</div>` : ""}
-               </div>
-               <div class="self-rate-bar">
-                 <span class="self-rate-label">自评掌握度：</span>
-                 <button class="btn btn-sm ${pState.selfRate === "mastered" ? "btn-success" : ""}" data-self-rate="mastered">✓ 已掌握 (1)</button>
-                 <button class="btn btn-sm ${pState.selfRate === "fuzzy" ? "btn-warning" : ""}" data-self-rate="fuzzy">⚠ 有点模糊 · 加错题 (2)</button>
-                 <button class="btn btn-sm ${pState.selfRate === "wrong" ? "btn-danger-outline" : ""}" data-self-rate="wrong">✕ 未掌握 · 加错题 (3)</button>
-               </div>`
-        }
-      `;
+      const keyPoints = Array.isArray(q.keyPoints) ? q.keyPoints : [];
+      const relatedQs = (Array.isArray(q.relatedIds) ? q.relatedIds : [])
+        .map((rid) => QUESTION_MAP.get(rid))
+        .filter(Boolean);
+      const explainBlocksHtml = q.explanation
+        ? q.explanation
+            .split(/\n+/)
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .map((line) => `<div class="kcard-explain-line">${escHtml(line)}</div>`)
+            .join("")
+        : "";
+      bodyHtml = !showAnswer
+        ? `
+          <div class="kcard-cover" id="revealShortBtn" role="button" tabindex="0">
+            <div class="kcard-cover-icon">💡</div>
+            <div class="kcard-cover-title">先在脑海中回忆核心要点与客观题易错陷阱</div>
+            <div class="kcard-cover-sub">点击翻开知识卡片，查看核心结论、教材深度解析与关联客观题（快捷键 Space / Enter）</div>
+            <span class="btn btn-primary btn-sm" style="margin-top:6px;">👁 翻开知识卡片</span>
+          </div>
+        `
+        : `
+          <div class="short-answer-box kcard-back">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+              <div class="short-answer-label" style="margin:0;">📌 核心结论速记</div>
+              <button class="btn btn-sm doubt-btn ${isDoubtShort ? "active" : ""}" id="doubtQuestionBtn" title="觉得本卡片结论或解析有误？点击标记存疑">
+                ${isDoubtShort ? "🚩 已存疑" : "🚩 内容存疑"}${diShort ? ` (${diShort.pct}%)` : ""}
+              </button>
+            </div>
+            ${statsStripHtml}
+            <div class="short-answer-text">${escHtml(q.answerText)}</div>
+            ${
+              keyPoints.length
+                ? `
+                  <div class="kcard-points">
+                    <div class="kcard-sublabel">🎯 核心要点拆解</div>
+                    <ul class="kcard-point-list">
+                      ${keyPoints.map((pt) => `<li>${escHtml(pt)}</li>`).join("")}
+                    </ul>
+                  </div>
+                `
+                : ""
+            }
+            ${q.source ? `<div style="margin-top:10px;"><span class="source-line">📖 课本来源：${escHtml(q.source)}</span></div>` : ""}
+            ${
+              explainBlocksHtml
+                ? `
+                  <div class="kcard-explain">
+                    <div class="kcard-sublabel">🔍 解析与客观题考法提示</div>
+                    ${explainBlocksHtml}
+                  </div>
+                `
+                : ""
+            }
+            ${
+              relatedQs.length
+                ? `
+                  <div class="kcard-related-box">
+                    <div class="kcard-related-head">
+                      <span class="kcard-sublabel" style="margin:0;">🔗 关联客观题实战 (${relatedQs.length}题)</span>
+                      <button class="btn btn-soft btn-sm" id="practiceRelatedBtn">▶ 刷这 ${relatedQs.length} 道关联客观题</button>
+                    </div>
+                    <div class="kcard-related-list">
+                      ${relatedQs
+                        .map((rq) => {
+                          const rMeta = SECTION_META[rq.section];
+                          return `<button class="kcard-related-chip" data-related-jump="${rq.id}" title="点击单题练习">
+                            <span class="tag ${rMeta.tagClass}">${rMeta.label}</span>
+                            <span class="kcard-related-stem">${escHtml(rq.stem)}</span>
+                          </button>`;
+                        })
+                        .join("")}
+                    </div>
+                  </div>
+                `
+                : ""
+            }
+            ${q.extra ? `<div class="feedback-extra">补充来源：${escHtml(q.extra)}</div>` : ""}
+          </div>
+          <div class="self-rate-bar">
+            <span class="self-rate-label">掌握度标记：</span>
+            <button class="btn btn-sm ${pState.selfRate === "mastered" ? "btn-success" : ""}" data-self-rate="mastered">✓ 已掌握 (1)</button>
+            <button class="btn btn-sm ${pState.selfRate === "fuzzy" ? "btn-warning" : ""}" data-self-rate="fuzzy">⚠ 需复习 · 加错题 (2)</button>
+            <button class="btn btn-sm ${pState.selfRate === "wrong" ? "btn-danger-outline" : ""}" data-self-rate="wrong">✕ 不熟悉 · 加错题 (3)</button>
+          </div>
+        `;
     }
 
     // Explanation / Feedback panel for objective questions
@@ -1735,7 +1792,7 @@
         ["single", "单选"],
         ["multiple", "多选"],
         ["judge", "判断"],
-        ["short", "简答"],
+        ["short", "知识卡片"],
       ].filter(([k]) => rawCounts[k] > 0);
       if (labels.length <= 1) return "";
       return `
@@ -1812,6 +1869,7 @@
             </button>
           </div>
 
+          ${q.section === "short" && q.cardTitle ? `<div class="kcard-title">💡 ${escHtml(q.cardTitle)}</div>` : ""}
           <div class="question-stem">${escHtml(q.stem)}</div>
 
           ${bodyHtml}
@@ -1901,20 +1959,47 @@
       btn.addEventListener("click", () => handleJudgeClick(q, btn.dataset.judge === "true"));
     });
 
-    // Bind short answer
-    const scratch = document.getElementById("shortScratchInput");
-    if (scratch) {
-      scratch.addEventListener("input", () => {
-        pState.draft = scratch.value;
-      });
-    }
+    // Bind knowledge card reveal & related objective practice
     const revealBtn = document.getElementById("revealShortBtn");
     if (revealBtn) {
-      revealBtn.addEventListener("click", () => {
+      const doReveal = () => {
         pState.revealed = true;
         renderPractice();
+      };
+      revealBtn.addEventListener("click", doReveal);
+      revealBtn.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          doReveal();
+        }
       });
     }
+    const pracRelatedBtn = document.getElementById("practiceRelatedBtn");
+    if (pracRelatedBtn && Array.isArray(q.relatedIds)) {
+      pracRelatedBtn.addEventListener("click", () => {
+        const validRel = q.relatedIds.filter((rid) => QUESTION_MAP.has(rid));
+        if (validRel.length) {
+          startPractice(validRel, {
+            title: `关联客观题 · ${q.cardTitle || q.stem.slice(0, 16)}`,
+            mode: "custom",
+            reciteMode: false,
+          });
+        }
+      });
+    }
+    container.querySelectorAll("[data-related-jump]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rid = btn.dataset.relatedJump;
+        const validRel = (q.relatedIds || []).filter((id) => QUESTION_MAP.has(id));
+        const idx = Math.max(0, validRel.indexOf(rid));
+        startPractice(validRel.length ? validRel : [rid], {
+          title: `关联客观题 · ${q.cardTitle || q.stem.slice(0, 16)}`,
+          mode: "custom",
+          startIndex: idx,
+          reciteMode: false,
+        });
+      });
+    });
     container.querySelectorAll("[data-self-rate]").forEach((btn) => {
       btn.addEventListener("click", () => handleShortRate(q, btn.dataset.selfRate));
     });
@@ -2208,6 +2293,7 @@
                     <button class="btn btn-sm btn-danger-outline" data-wrong-remove="${q.id}">移出</button>
                   </div>
                 </div>
+                ${q.section === "short" && q.cardTitle ? `<div class="kcard-browse-title">💡 ${escHtml(q.cardTitle)}</div>` : ""}
                 <div class="browse-stem">${escHtml(q.stem)}</div>
                 ${
                   q.options
@@ -2221,8 +2307,13 @@
                 }
                 <div class="browse-ans-box">
                   ${q.source ? `<div><span class="source-line">📖 ${escHtml(q.source)}</span></div>` : ""}
-                  <strong>答案：</strong>${escHtml(ansText)}
-                  ${q.explanation ? `<div style="margin-top:4px;color:var(--text-secondary)"><strong>${q.section === "short" ? "考点点拨" : "解析"}：</strong>${escHtml(q.explanation)}</div>` : ""}
+                  <strong>${q.section === "short" ? "核心结论" : "答案"}：</strong>${escHtml(ansText)}
+                  ${
+                    q.section === "short" && Array.isArray(q.keyPoints) && q.keyPoints.length
+                      ? `<ul class="kcard-point-list compact">${q.keyPoints.map((pt) => `<li>${escHtml(pt)}</li>`).join("")}</ul>`
+                      : ""
+                  }
+                  ${q.explanation ? `<div style="margin-top:4px;color:var(--text-secondary);white-space:pre-line;"><strong>${q.section === "short" ? "解析与考法" : "解析"}：</strong>${escHtml(q.explanation)}</div>` : ""}
                 </div>
               </div>
             `;
@@ -2231,7 +2322,7 @@
       : `<div class="card empty-state">
            <div class="empty-state-icon">🎉</div>
            <h3>${wrongEntries.length ? "该题型下暂无错题" : "错题本空空如也"}</h3>
-           <p>${wrongEntries.length ? "试试切换其他题型筛选" : "做错的客观题和标为模糊/未掌握的简答题会自动收录到这里"}</p>
+           <p>${wrongEntries.length ? "试试切换其他题型筛选" : "做错的客观题和标为需复习/不熟悉的知识卡片会自动收录到这里"}</p>
          </div>`;
 
     container.innerHTML = `
@@ -2262,7 +2353,7 @@
             <option value="single" ${runtime.wrongFilter.section === "single" ? "selected" : ""}>单选题 (${bySecCount.single})</option>
             <option value="multiple" ${runtime.wrongFilter.section === "multiple" ? "selected" : ""}>多选题 (${bySecCount.multiple})</option>
             <option value="judge" ${runtime.wrongFilter.section === "judge" ? "selected" : ""}>判断题 (${bySecCount.judge})</option>
-            <option value="short" ${runtime.wrongFilter.section === "short" ? "selected" : ""}>简答题 (${bySecCount.short})</option>
+            <option value="short" ${runtime.wrongFilter.section === "short" ? "selected" : ""}>知识卡片 (${bySecCount.short})</option>
           </select>
           <select class="filter-select" id="wrongChSelect">
             <option value="all" ${runtime.wrongFilter.chapter === "all" ? "selected" : ""}>全部章节</option>
@@ -2428,7 +2519,7 @@
 
       <div class="card custom-exam-card">
         <h3 style="margin:0 0 4px;font-size:16px;">⚙ 自定义组卷</h3>
-        <div style="font-size:13px;color:var(--text-secondary);">自由设定各题型数量与考试时长（单选1分、多选2分[少选得1分/多选错选0分]、判断1分、简答2分）</div>
+        <div style="font-size:13px;color:var(--text-secondary);">自由设定各客观题数量与考试时长（单选1分、多选2分[少选得1分/多选错选0分]、判断1分）</div>
         <div class="custom-grid">
           <div class="field-group">
             <label for="exSingle">单选题 (最多${maxSingle})</label>
@@ -2441,10 +2532,6 @@
           <div class="field-group">
             <label for="exJudge">判断题 (最多${maxJudge})</label>
             <input type="number" id="exJudge" min="0" max="${maxJudge}" value="20" />
-          </div>
-          <div class="field-group">
-            <label for="exShort">简答题 (最多${maxShort})</label>
-            <input type="number" id="exShort" min="0" max="${maxShort}" value="0" />
           </div>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
@@ -2493,7 +2580,7 @@
       const single = Math.max(0, Math.min(maxSingle, Number(document.getElementById("exSingle").value) || 0));
       const multiple = Math.max(0, Math.min(maxMulti, Number(document.getElementById("exMulti").value) || 0));
       const judge = Math.max(0, Math.min(maxJudge, Number(document.getElementById("exJudge").value) || 0));
-      const short = Math.max(0, Math.min(maxShort, Number(document.getElementById("exShort").value) || 0));
+      const short = 0;
       const minutes = Math.max(5, Math.min(180, Number(document.getElementById("exMinutes").value) || 40));
       const prioritizeWeak = document.getElementById("exPrioritizeWeak").checked;
       if (single + multiple + judge + short === 0) {
@@ -2694,6 +2781,7 @@
             </button>
           </div>
 
+          ${q.section === "short" && q.cardTitle ? `<div class="kcard-title">💡 ${escHtml(q.cardTitle)}</div>` : ""}
           <div class="question-stem">${escHtml(q.stem)}</div>
           ${bodyHtml}
 
@@ -2971,7 +3059,7 @@
             } else if (d.isCorrect === false) {
               statusTag = `<span class="tag tag-danger">✕ ${q.multiSelect ? "多选/错选" : "错误"} (0分)</span>`;
             } else {
-              statusTag = `<span class="tag tag-short">简答自评 (${d.selfScore}/${d.item.points}分)</span>`;
+              statusTag = `<span class="tag tag-short">知识卡自评 (${d.selfScore}/${d.item.points}分)</span>`;
             }
 
             const displayedOpts = q.options ? getExamDisplayedOptions(q) : [];
@@ -3129,6 +3217,8 @@
         const hay = [
           q.stem,
           q.options ? q.options.map((o) => o.text).join(" ") : "",
+          q.cardTitle || "",
+          Array.isArray(q.keyPoints) ? q.keyPoints.join(" ") : "",
           q.answerText || "",
           q.source || "",
           q.chapter || "",
@@ -3248,6 +3338,7 @@
                     <button class="btn btn-sm" data-browse-practice="${q.id}">从这题刷</button>
                   </div>
                 </div>
+                ${q.section === "short" && q.cardTitle ? `<div class="kcard-browse-title">💡 ${highlightText(q.cardTitle, qStr)}</div>` : ""}
                 <div class="browse-stem">${highlightText(q.stem, qStr)}</div>
                 ${
                   q.options
@@ -3263,8 +3354,13 @@
                   showAns
                     ? `<div class="browse-ans-box">
                          ${q.source ? `<div><span class="source-line">📖 ${highlightText(q.source, qStr)}</span></div>` : ""}
-                         <strong>答案：</strong>${highlightText(ansText, qStr)}
-                         ${q.explanation ? `<div style="margin-top:4px;color:var(--text-secondary)"><strong>${q.section === "short" ? "考点点拨" : "解析"}：</strong>${highlightText(q.explanation, qStr)}</div>` : ""}
+                         <strong>${q.section === "short" ? "核心结论" : "答案"}：</strong>${highlightText(ansText, qStr)}
+                         ${
+                           q.section === "short" && Array.isArray(q.keyPoints) && q.keyPoints.length
+                             ? `<ul class="kcard-point-list compact">${q.keyPoints.map((pt) => `<li>${highlightText(pt, qStr)}</li>`).join("")}</ul>`
+                             : ""
+                         }
+                         ${q.explanation ? `<div style="margin-top:4px;color:var(--text-secondary);white-space:pre-line;"><strong>${q.section === "short" ? "解析与考法" : "解析"}：</strong>${highlightText(q.explanation, qStr)}</div>` : ""}
                          ${q.extra ? `<div style="margin-top:4px;color:var(--text-muted);font-size:12.5px;"><strong>补充来源：</strong>${highlightText(q.extra, qStr)}</div>` : ""}
                          ${note ? `<div style="margin-top:6px;color:var(--primary);font-size:12.5px;"><strong>我的笔记：</strong>${highlightText(note, qStr)}</div>` : ""}
                        </div>`
@@ -3305,13 +3401,13 @@
           />
           <select class="filter-select" id="browseSecSelect">
             <option value="all" ${runtime.browse.section === "all" ? "selected" : ""}>全部题型</option>
-            <option value="no-multiple" ${runtime.browse.section === "no-multiple" ? "selected" : ""}>避开多选（单选+判断+简答）</option>
+            <option value="no-multiple" ${runtime.browse.section === "no-multiple" ? "selected" : ""}>避开多选（单选+判断+知识卡片）</option>
             <option value="single-judge" ${runtime.browse.section === "single-judge" ? "selected" : ""}>仅单选 + 判断</option>
             <option value="objective" ${runtime.browse.section === "objective" ? "selected" : ""}>仅客观题（单选+多选+判断）</option>
             <option value="single" ${runtime.browse.section === "single" ? "selected" : ""}>仅单选题</option>
             <option value="multiple" ${runtime.browse.section === "multiple" ? "selected" : ""}>仅多选题</option>
             <option value="judge" ${runtime.browse.section === "judge" ? "selected" : ""}>仅判断题</option>
-            <option value="short" ${runtime.browse.section === "short" ? "selected" : ""}>仅简答题</option>
+            <option value="short" ${runtime.browse.section === "short" ? "selected" : ""}>仅知识卡片</option>
           </select>
           <select class="filter-select" id="browseChSelect">
             <option value="all" ${runtime.browse.chapter === "all" ? "selected" : ""}>全部章节</option>
@@ -3505,8 +3601,8 @@
         <table class="kbd-table">
           <tr><td><kbd>A</kbd> - <kbd>E</kbd> 或 <kbd>1</kbd> - <kbd>5</kbd></td><td>选择单选/多选选项</td></tr>
           <tr><td><kbd>1</kbd> / <kbd>T</kbd> 与 <kbd>2</kbd> / <kbd>F</kbd></td><td>判断题选择 正确 / 错误</td></tr>
-          <tr><td><kbd>Enter</kbd> 或 <kbd>Space</kbd></td><td>多选提交 / 简答显示答案 / 已答后下一题</td></tr>
-          <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd>（简答显示答案后）</td><td>自评：已掌握 / 有点模糊 / 未掌握</td></tr>
+          <tr><td><kbd>Enter</kbd> 或 <kbd>Space</kbd></td><td>多选提交 / 翻开知识卡片 / 已答后下一题</td></tr>
+          <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd>（翻开知识卡片后）</td><td>标记掌握度：已掌握 / 需复习 / 不熟悉</td></tr>
           <tr><td><kbd>←</kbd> / <kbd>→</kbd></td><td>上一题 / 下一题</td></tr>
           <tr><td><kbd>S</kbd></td><td>收藏 / 取消收藏当前题</td></tr>
           <tr><td><kbd>R</kbd></td><td>切换 背题模式</td></tr>
