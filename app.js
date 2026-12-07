@@ -141,6 +141,9 @@
   // Runtime state (non-persisted)
   const runtime = {
     view: "home",
+    mobileToolsOpen: false,
+    mobileNoteExpandedId: null,
+    mobileExamSheetOpen: false,
     practice: {
       title: "顺序刷题 · 全部题目",
       mode: "normal", // normal | wrong | favorite | custom
@@ -769,12 +772,20 @@
     badge.classList.toggle("zero", wrongCount === 0);
   }
 
+  function syncMobileImmersiveMode() {
+    const isImmersive =
+      runtime.view === "practice" || (runtime.view === "exam" && runtime.exam.phase === "running");
+    document.body.classList.toggle("mobile-immersive-quiz", isImmersive);
+  }
+
   function switchView(viewName) {
     if (runtime.practice.autoNextTimer) {
       clearTimeout(runtime.practice.autoNextTimer);
       runtime.practice.autoNextTimer = null;
     }
     runtime.view = viewName;
+    runtime.mobileToolsOpen = false;
+    syncMobileImmersiveMode();
     document.querySelectorAll(".nav-tab").forEach((el) => {
       el.classList.toggle("active", el.dataset.view === viewName);
     });
@@ -1818,8 +1829,81 @@
       `;
     })();
 
+    // Build mobile fixed bottom dock (fixed A/B/C/D + fixed Prev/Next thumb zone)
+    let dockKeysHtml = "";
+    if (q.section === "single" || q.section === "multiple") {
+      dockKeysHtml = displayedOpts
+        .map((opt) => {
+          const isSelected = pState.selected.includes(opt.origKey);
+          const isAns = q.answers.includes(opt.origKey);
+          let cls = "dock-key-btn";
+          if (showAnswer) {
+            cls += " locked";
+            if (recite && !pState.submitted) {
+              if (isAns) cls += " correct";
+            } else {
+              if (isSelected && isAns) cls += " correct";
+              else if (isSelected && !isAns) cls += " wrong";
+              else if (!isSelected && isAns) cls += q.multiSelect && !(q.acceptedSets && pState.isCorrect) ? " missed" : " correct";
+            }
+          } else if (isSelected) {
+            cls += " selected";
+          }
+          return `<button class="${cls}" data-opt-orig="${opt.origKey}" ${showAnswer ? "disabled" : ""}>${opt.displayKey}</button>`;
+        })
+        .join("");
+    } else if (q.section === "judge") {
+      dockKeysHtml = [
+        { val: true, label: "✓ 正确" },
+        { val: false, label: "✕ 错误" },
+      ]
+        .map((c) => {
+          let cls = "dock-key-btn dock-judge-btn";
+          if (showAnswer) {
+            cls += " locked";
+            if (q.answer === c.val) cls += " correct";
+            else if (pState.judgeChoice === c.val && q.answer !== c.val) cls += " wrong";
+          } else if (pState.judgeChoice === c.val) {
+            cls += " selected";
+          }
+          return `<button class="${cls}" data-judge="${c.val}" ${showAnswer ? "disabled" : ""}>${c.label}</button>`;
+        })
+        .join("");
+    } else if (q.section === "short") {
+      dockKeysHtml = !showAnswer
+        ? `<button class="dock-key-btn dock-reveal-btn" data-dock-reveal="1">👁 翻开知识卡片</button>`
+        : `
+            <button class="dock-key-btn dock-rate-btn ${pState.selfRate === "mastered" ? "correct" : ""}" data-self-rate="mastered">✓ 已掌握</button>
+            <button class="dock-key-btn dock-rate-btn ${pState.selfRate === "fuzzy" ? "missed" : ""}" data-self-rate="fuzzy">⚠ 需复习</button>
+            <button class="dock-key-btn dock-rate-btn ${pState.selfRate === "wrong" ? "wrong" : ""}" data-self-rate="wrong">✕ 不熟悉</button>
+          `;
+    }
+
+    let dockCenterBtnHtml = `<button class="btn dock-center-btn" id="dockSheetBtn">🗂 答题卡</button>`;
+    if (q.multiSelect && !showAnswer) {
+      dockCenterBtnHtml = `<button class="btn dock-center-btn ${pState.selected.length ? "btn-soft" : ""}" id="dockSubmitMultiBtn" ${pState.selected.length ? "" : "disabled"}>✓ 提交${pState.selected.length ? ` (${pState.selected.length})` : ""}</button>`;
+    } else if (pState.submitted || pState.revealed) {
+      dockCenterBtnHtml = `<button class="btn dock-center-btn" id="dockRedoBtn">↻ 重做</button>`;
+    }
+
+    const noteExpanded = Boolean(noteText) || runtime.mobileNoteExpandedId === qId;
+    const progressPct = (((index + 1) / ids.length) * 100).toFixed(1);
+
     container.innerHTML = `
-      <div class="card practice-toolbar">
+      <div class="mobile-quiz-topbar">
+        <button class="mobile-top-btn" id="mobileQuizBackBtn" aria-label="返回总览">← 返回</button>
+        <button class="mobile-top-center" id="mobileCounterBtn" title="展开答题卡">
+          <span class="mobile-top-title">${escHtml(title)}</span>
+          <span class="mobile-top-counter">${index + 1}/${ids.length}</span>
+        </button>
+        <div class="mobile-top-right">
+          <button class="mobile-top-icon ${isStarred ? "active" : ""}" id="mobileStarBtn" aria-label="收藏">${isStarred ? "★" : "☆"}</button>
+          <button class="mobile-top-icon ${runtime.mobileToolsOpen ? "active" : ""}" id="mobileToolsToggleBtn" aria-label="刷题设置">⚙</button>
+        </div>
+        <div class="mobile-top-progress"><div style="width:${progressPct}%"></div></div>
+      </div>
+
+      <div class="card practice-toolbar ${runtime.mobileToolsOpen ? "mobile-open" : ""}">
         <div class="practice-meta">
           <span class="practice-title">${escHtml(title)}</span>
           <span class="practice-counter">${index + 1} / ${ids.length}</span>
@@ -1849,7 +1933,7 @@
       <div class="practice-layout ${store.settings.showSidebar ? "" : "no-sidebar"}">
         <div class="card question-card">
           <div class="question-progress-stripe">
-            <div class="question-progress-fill" style="width:${(((index + 1) / ids.length) * 100).toFixed(1)}%"></div>
+            <div class="question-progress-fill" style="width:${progressPct}%"></div>
           </div>
           <div class="question-header">
             <div class="question-tags">
@@ -1875,12 +1959,17 @@
           ${bodyHtml}
           ${feedbackHtml}
 
-          <div class="note-box">
-            <div class="note-header">
-              <span class="note-label">📝 个人复习笔记</span>
-              <span class="hint-text" id="noteSaveHint">${noteText ? "已保存在本地" : "失焦自动保存"}</span>
+          <div class="note-box ${noteExpanded ? "mobile-note-open" : ""}">
+            <button type="button" class="mobile-note-toggle" id="mobileNoteToggleBtn">
+              📝 ${noteExpanded ? "收起个人复习笔记" : "添加个人复习笔记"}
+            </button>
+            <div class="note-body-wrap">
+              <div class="note-header">
+                <span class="note-label">📝 个人复习笔记</span>
+                <span class="hint-text" id="noteSaveHint">${noteText ? "已保存在本地" : "失焦自动保存"}</span>
+              </div>
+              <textarea class="note-input" id="personalNoteInput" placeholder="记录口诀、易混点或自己的理解...">${escHtml(noteText)}</textarea>
             </div>
-            <textarea class="note-input" id="personalNoteInput" placeholder="记录口诀、易混点或自己的理解...">${escHtml(noteText)}</textarea>
           </div>
 
           <div class="question-footer">
@@ -1898,7 +1987,87 @@
 
         ${sidebarHtml}
       </div>
+
+      <div class="mobile-answer-dock" aria-label="快捷答题栏">
+        <div class="dock-keys-row">${dockKeysHtml}</div>
+        <div class="dock-nav-row">
+          <button class="btn dock-prev-btn" id="dockPrevBtn" ${index === 0 ? "disabled" : ""}>← 上一题</button>
+          ${dockCenterBtnHtml}
+          <button class="btn btn-primary dock-next-btn" id="dockNextBtn">${index === ids.length - 1 ? "完成本轮 ✓" : "下一题 →"}</button>
+        </div>
+      </div>
     `;
+
+    // Bind mobile immersive header & fixed bottom dock
+    const mobileBackBtn = document.getElementById("mobileQuizBackBtn");
+    if (mobileBackBtn) {
+      mobileBackBtn.addEventListener("click", () => switchView("home"));
+    }
+    const mobileCounterBtn = document.getElementById("mobileCounterBtn");
+    if (mobileCounterBtn) {
+      mobileCounterBtn.addEventListener("click", () => {
+        store.settings.showSidebar = !store.settings.showSidebar;
+        saveState();
+        renderPractice();
+        if (store.settings.showSidebar) {
+          const nav = container.querySelector(".navigator-card");
+          if (nav) nav.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+      });
+    }
+    const mobileStarBtn = document.getElementById("mobileStarBtn");
+    if (mobileStarBtn) {
+      mobileStarBtn.addEventListener("click", () => {
+        toggleFavorite(qId);
+        renderPractice();
+      });
+    }
+    const mobileToolsBtn = document.getElementById("mobileToolsToggleBtn");
+    if (mobileToolsBtn) {
+      mobileToolsBtn.addEventListener("click", () => {
+        runtime.mobileToolsOpen = !runtime.mobileToolsOpen;
+        renderPractice();
+      });
+    }
+    const mobileNoteToggleBtn = document.getElementById("mobileNoteToggleBtn");
+    if (mobileNoteToggleBtn) {
+      mobileNoteToggleBtn.addEventListener("click", () => {
+        runtime.mobileNoteExpandedId = noteExpanded ? null : qId;
+        renderPractice();
+      });
+    }
+    const dockRevealBtn = container.querySelector("[data-dock-reveal]");
+    if (dockRevealBtn) {
+      dockRevealBtn.addEventListener("click", () => {
+        pState.revealed = true;
+        renderPractice();
+      });
+    }
+    const dockPrevBtn = document.getElementById("dockPrevBtn");
+    if (dockPrevBtn) dockPrevBtn.addEventListener("click", () => goPracticeStep(-1));
+    const dockNextBtn = document.getElementById("dockNextBtn");
+    if (dockNextBtn) dockNextBtn.addEventListener("click", () => goPracticeStep(1));
+    const dockSubmitMultiBtn = document.getElementById("dockSubmitMultiBtn");
+    if (dockSubmitMultiBtn) dockSubmitMultiBtn.addEventListener("click", () => submitMultiChoice(q));
+    const dockRedoBtn = document.getElementById("dockRedoBtn");
+    if (dockRedoBtn) {
+      dockRedoBtn.addEventListener("click", () => {
+        delete runtime.practice.answers[qId];
+        renderPractice();
+      });
+    }
+    const dockSheetBtn = document.getElementById("dockSheetBtn");
+    if (dockSheetBtn) {
+      dockSheetBtn.addEventListener("click", () => {
+        store.settings.showSidebar = !store.settings.showSidebar;
+        saveState();
+        renderPractice();
+        if (store.settings.showSidebar) {
+          const nav = container.querySelector(".navigator-card");
+          if (nav) nav.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+      });
+    }
 
     // Bind toolbar toggles
     document.getElementById("toggleReciteBtn").addEventListener("click", () => {
@@ -2108,9 +2277,9 @@
       () => goPracticeStep(1)
     );
 
-    // Scroll active cell into view inside navigator
+    // Scroll active cell into view inside desktop navigator without hijacking mobile scroll
     const activeCell = container.querySelector(".nav-cell.current");
-    if (activeCell) {
+    if (activeCell && window.innerWidth > 680) {
       activeCell.scrollIntoView({ block: "nearest", behavior: "smooth" });
     }
   }
@@ -2432,6 +2601,7 @@
 
   // ================= 4. MOCK EXAM VIEW =================
   function renderExam() {
+    syncMobileImmersiveMode();
     if (runtime.exam.phase === "setup") renderExamSetup();
     else if (runtime.exam.phase === "running") renderExamRunner();
     else renderExamResult();
@@ -2679,11 +2849,10 @@
 
     runtime.exam.timerId = setInterval(() => {
       runtime.exam.remainingSec -= 1;
-      const timerEl = document.getElementById("examTimerDisplay");
-      if (timerEl) {
+      document.querySelectorAll(".exam-timer").forEach((timerEl) => {
         timerEl.textContent = `⏱ ${formatDuration(runtime.exam.remainingSec)}`;
         timerEl.classList.toggle("urgent", runtime.exam.remainingSec <= 300);
-      }
+      });
       if (runtime.exam.remainingSec <= 0) {
         clearInterval(runtime.exam.timerId);
         showToast("考试时间到，已自动交卷");
@@ -2712,6 +2881,7 @@
     const answeredCount = ex.questions.filter(isExamItemAnswered).length;
 
     let bodyHtml = "";
+    let examDockKeysHtml = "";
     if (q.section === "single" || q.section === "multiple") {
       const sel = Array.isArray(ans) ? ans : [];
       const displayedOpts = getExamDisplayedOptions(q);
@@ -2730,6 +2900,12 @@
             .join("")}
         </div>
       `;
+      examDockKeysHtml = displayedOpts
+        .map((o) => {
+          const active = sel.includes(o.origKey);
+          return `<button class="dock-key-btn ${active ? "selected" : ""}" data-exam-opt="${o.origKey}">${o.displayKey}</button>`;
+        })
+        .join("");
     } else if (q.section === "judge") {
       bodyHtml = `
         <div class="judge-grid">
@@ -2737,11 +2913,17 @@
           <button class="judge-btn ${ans === false ? "selected" : ""}" data-exam-judge="false">✕ 错误</button>
         </div>
       `;
+      examDockKeysHtml = `
+        <button class="dock-key-btn dock-judge-btn ${ans === true ? "selected" : ""}" data-exam-judge="true">✓ 正确</button>
+        <button class="dock-key-btn dock-judge-btn ${ans === false ? "selected" : ""}" data-exam-judge="false">✕ 错误</button>
+      `;
     } else if (q.section === "short") {
       bodyHtml = `
         <textarea class="short-scratch" id="examShortInput" placeholder="请在此作答要点，交卷后可对照参考答案自评得分...">${escHtml(ans || "")}</textarea>
       `;
     }
+
+    const examProgressPct = (((ex.index + 1) / ex.questions.length) * 100).toFixed(1);
 
     const cellsHtml = ex.questions
       .map((it, i) => {
@@ -2754,6 +2936,19 @@
       .join("");
 
     container.innerHTML = `
+      <div class="mobile-quiz-topbar">
+        <button class="mobile-top-btn" id="mobileAbortExamBtn">退出</button>
+        <div class="mobile-top-center" style="cursor:default;">
+          <span class="mobile-top-counter">已答 ${answeredCount}/${ex.questions.length}</span>
+          <span class="exam-timer ${ex.remainingSec <= 300 ? "urgent" : ""}" style="font-size:12px;padding:2px 7px;">⏱ ${formatDuration(ex.remainingSec)}</span>
+        </div>
+        <div class="mobile-top-right">
+          <button class="mobile-top-icon ${isFlagged ? "active" : ""}" id="mobileFlagExamBtn" aria-label="标记疑难">${isFlagged ? "⚑" : "⚐"}</button>
+          <button class="btn btn-primary btn-sm" id="mobileSubmitExamBtn" style="padding:4px 9px;font-size:12px;min-height:30px;">交卷</button>
+        </div>
+        <div class="mobile-top-progress"><div style="width:${examProgressPct}%"></div></div>
+      </div>
+
       <div class="card practice-toolbar">
         <div class="practice-meta">
           <span class="practice-title">${escHtml(ex.title)}</span>
@@ -2769,7 +2964,7 @@
       <div class="practice-layout">
         <div class="card question-card">
           <div class="question-progress-stripe">
-            <div class="question-progress-fill" style="width:${(((ex.index + 1) / ex.questions.length) * 100).toFixed(1)}%"></div>
+            <div class="question-progress-fill" style="width:${examProgressPct}%"></div>
           </div>
           <div class="question-header">
             <div class="question-tags">
@@ -2793,7 +2988,7 @@
           </div>
         </div>
 
-        <aside class="card navigator-card">
+        <aside class="card navigator-card ${runtime.mobileExamSheetOpen ? "mobile-open" : ""}">
           <div class="navigator-header">
             <h4>考试答题卡</h4>
             <span style="font-size:12px;color:var(--text-muted)">${answeredCount}/${ex.questions.length}</span>
@@ -2804,6 +2999,17 @@
           </div>
           <div class="navigator-grid">${cellsHtml}</div>
         </aside>
+      </div>
+
+      <div class="mobile-answer-dock" aria-label="考试快捷答题栏">
+        ${examDockKeysHtml ? `<div class="dock-keys-row">${examDockKeysHtml}</div>` : ""}
+        <div class="dock-nav-row">
+          <button class="btn dock-prev-btn" id="dockExamPrevBtn" ${ex.index === 0 ? "disabled" : ""}>← 上一题</button>
+          <button class="btn dock-center-btn ${runtime.mobileExamSheetOpen ? "btn-soft" : ""}" id="dockExamSheetBtn">🗂 答题卡</button>
+          <button class="btn btn-primary dock-next-btn" id="dockExamNextBtn">
+            ${ex.index === ex.questions.length - 1 ? "交卷评分 📤" : "下一题 →"}
+          </button>
+        </div>
       </div>
     `;
 
@@ -2843,20 +3049,51 @@
       renderExamRunner();
     });
 
-    document.getElementById("examPrevBtn").addEventListener("click", () => {
-      if (ex.index > 0) {
-        ex.index -= 1;
+    const goExamStep = (delta) => {
+      const next = ex.index + delta;
+      if (next >= 0 && next < ex.questions.length) {
+        ex.index = next;
         renderExamRunner();
-      }
-    });
-    document.getElementById("examNextBtn").addEventListener("click", () => {
-      if (ex.index < ex.questions.length - 1) {
-        ex.index += 1;
-        renderExamRunner();
-      } else {
+        scrollToTopOnMobile();
+      } else if (delta > 0) {
         confirmSubmitExam();
       }
-    });
+    };
+
+    document.getElementById("examPrevBtn").addEventListener("click", () => goExamStep(-1));
+    document.getElementById("examNextBtn").addEventListener("click", () => goExamStep(1));
+    const dockExamPrevBtn = document.getElementById("dockExamPrevBtn");
+    if (dockExamPrevBtn) dockExamPrevBtn.addEventListener("click", () => goExamStep(-1));
+    const dockExamNextBtn = document.getElementById("dockExamNextBtn");
+    if (dockExamNextBtn) dockExamNextBtn.addEventListener("click", () => goExamStep(1));
+    const dockExamSheetBtn = document.getElementById("dockExamSheetBtn");
+    if (dockExamSheetBtn) {
+      dockExamSheetBtn.addEventListener("click", () => {
+        runtime.mobileExamSheetOpen = !runtime.mobileExamSheetOpen;
+        renderExamRunner();
+        if (runtime.mobileExamSheetOpen) {
+          const nav = container.querySelector(".navigator-card");
+          if (nav) nav.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+      });
+    }
+    const mobileFlagExamBtn = document.getElementById("mobileFlagExamBtn");
+    if (mobileFlagExamBtn) {
+      mobileFlagExamBtn.addEventListener("click", () => {
+        if (ex.flagged.has(q.id)) ex.flagged.delete(q.id);
+        else ex.flagged.add(q.id);
+        renderExamRunner();
+      });
+    }
+    const mobileSubmitExamBtn = document.getElementById("mobileSubmitExamBtn");
+    if (mobileSubmitExamBtn) mobileSubmitExamBtn.addEventListener("click", confirmSubmitExam);
+    const mobileAbortExamBtn = document.getElementById("mobileAbortExamBtn");
+    if (mobileAbortExamBtn) {
+      mobileAbortExamBtn.addEventListener("click", () => {
+        const abortBtn = document.getElementById("abortExamBtn");
+        if (abortBtn) abortBtn.click();
+      });
+    }
 
     container.querySelectorAll("[data-exam-jump]").forEach((btn) => {
       btn.addEventListener("click", () => {

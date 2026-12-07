@@ -2442,6 +2442,13 @@ kbd {
   }
 }
 
+/* Desktop: hide mobile-only immersive quiz header & bottom thumb dock */
+.mobile-quiz-topbar,
+.mobile-answer-dock,
+.mobile-note-toggle {
+  display: none;
+}
+
 @media (max-width: 680px) {
   .topbar-inner {
     padding: 7px 10px 8px;
@@ -2622,49 +2629,294 @@ kbd {
     padding: 3px 9px;
     font-size: 12px;
   }
-  .question-card { padding: 18px 14px 16px; }
+  /* Immersive Quiz Mode on Mobile (Practice & Exam Runner) */
+  body.mobile-immersive-quiz .topbar {
+    display: none;
+  }
+  body.mobile-immersive-quiz .view.active {
+    animation: none;
+    transform: none;
+  }
+  body.mobile-immersive-quiz .main-container {
+    padding: 54px 8px calc(128px + env(safe-area-inset-bottom, 0px));
+  }
+  body.mobile-immersive-quiz .toast {
+    bottom: calc(118px + env(safe-area-inset-bottom, 0px));
+    pointer-events: none;
+    white-space: nowrap;
+    max-width: calc(100vw - 24px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mobile-quiz-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 46px;
+    padding: 0 10px;
+    z-index: 60;
+    background: var(--surface-glass);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--border);
+  }
+  .mobile-top-btn {
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-size: 13.5px;
+    font-weight: 600;
+    padding: 6px 6px 6px 2px;
+    cursor: pointer;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .mobile-top-center {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    cursor: pointer;
+    color: var(--text);
+    padding: 4px 2px;
+  }
+  .mobile-top-title {
+    font-size: 13px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 125px;
+  }
+  .mobile-top-counter {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--primary);
+    background: var(--primary-soft);
+    padding: 2px 7px;
+    border-radius: 999px;
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+  }
+  .mobile-top-right {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  .mobile-top-icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 15px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .mobile-top-icon.active {
+    border-color: var(--primary);
+    background: var(--primary-soft);
+    color: var(--primary);
+  }
+  .mobile-top-progress {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2.5px;
+    background: var(--bg-subtle);
+  }
+  .mobile-top-progress > div {
+    height: 100%;
+    background: var(--primary);
+    transition: width 0.2s ease;
+  }
+
+  /* Collapsible Practice Toolbar & Exam Sheet on Mobile */
+  body.mobile-immersive-quiz .practice-toolbar {
+    display: none;
+    padding: 10px 11px;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  body.mobile-immersive-quiz .practice-toolbar.mobile-open {
+    display: flex;
+  }
+  body.mobile-immersive-quiz .practice-meta {
+    display: none;
+  }
+  body.mobile-immersive-quiz #view-exam .navigator-card {
+    display: none;
+  }
+  body.mobile-immersive-quiz #view-exam .navigator-card.mobile-open {
+    display: block;
+    margin-top: 10px;
+  }
+
+  /* Compact Unobstructed Question Card on Mobile */
+  body.mobile-immersive-quiz .question-progress-stripe {
+    display: none;
+  }
+  .question-card { padding: 14px 12px 14px; }
   .question-header {
     flex-wrap: nowrap;
     align-items: flex-start;
-    gap: 8px;
-    margin-bottom: 14px;
+    gap: 6px;
+    margin-bottom: 10px;
   }
-  .star-btn {
-    flex-shrink: 0;
-    white-space: nowrap;
-    min-height: 32px;
+  body.mobile-immersive-quiz .question-header .star-btn {
+    display: none;
   }
-  .question-stem { font-size: 16px; line-height: 1.65; margin-bottom: 16px; }
-  .option-item { padding: 11px 12px; gap: 10px; font-size: 14.5px; }
-  .option-key { width: 26px; height: 26px; font-size: 12.5px; }
+  .question-tags { gap: 4px; }
+  .question-tags .tag { font-size: 11px; padding: 2px 7px; }
+  .kcard-title { font-size: 16px; margin-bottom: 6px; }
+  .question-stem { font-size: 15.5px; line-height: 1.62; margin-bottom: 13px; }
+  .options-list { gap: 8px; }
+  .option-item { padding: 10px 11px; gap: 9px; font-size: 14px; line-height: 1.5; }
+  .option-key { width: 25px; height: 25px; font-size: 12px; }
   .judge-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
-  .judge-btn { padding: 14px 10px; font-size: 15px; }
+  .judge-btn { padding: 12px 10px; font-size: 14.5px; }
   .navigator-grid { grid-template-columns: repeat(7, 1fr); gap: 5px; }
-  .question-footer {
+
+  /* Hide desktop footer, multi-submit & duplicate self-rate bar on mobile; replaced by fixed bottom dock */
+  body.mobile-immersive-quiz .question-footer,
+  body.mobile-immersive-quiz .submit-row,
+  body.mobile-immersive-quiz .self-rate-bar {
+    display: none;
+  }
+
+  /* Collapsible Personal Note Box on Mobile */
+  .note-box { margin-top: 12px; padding-top: 10px; }
+  .mobile-note-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 1px dashed var(--border-strong);
+    background: var(--bg);
+    color: var(--text-secondary);
+    font-size: 12.5px;
+    padding: 6px 11px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .note-box .note-body-wrap {
+    display: none;
+    margin-top: 8px;
+  }
+  .note-box.mobile-note-open .note-body-wrap {
+    display: block;
+  }
+
+  /* Fixed Bottom Thumb Dock: Locked A/B/C/D Row + Locked Prev/Next Row */
+  .mobile-answer-dock {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
     position: fixed;
     left: 0;
     right: 0;
     bottom: 0;
-    z-index: 45;
-    margin: 0;
-    gap: 10px;
-    padding: 9px 12px calc(9px + env(safe-area-inset-bottom, 0px));
+    z-index: 60;
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
     background: var(--surface-glass);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
     border-top: 1px solid var(--border);
-    box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.08);
+    box-shadow: 0 -6px 22px rgba(0, 0, 0, 0.09);
   }
-  .question-footer > .btn,
-  .question-footer > div {
+  .dock-keys-row {
+    display: flex;
+    gap: 7px;
+    height: 42px;
+  }
+  .dock-key-btn {
     flex: 1;
+    height: 42px;
+    border-radius: 10px;
+    border: 1.5px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 15.5px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 0.08s ease, background 0.12s ease, border-color 0.12s ease;
+    -webkit-tap-highlight-color: transparent;
   }
-  .question-footer > div .btn-primary {
-    flex: 1;
+  .dock-key-btn:active:not(:disabled) {
+    transform: scale(0.96);
   }
-  .question-footer .btn {
-    min-height: 40px;
+  .dock-key-btn.selected {
+    border-color: var(--primary);
+    background: var(--primary);
+    color: #fff;
+  }
+  .dock-key-btn.correct {
+    border-color: var(--success);
+    background: var(--success);
+    color: #fff;
+  }
+  .dock-key-btn.wrong {
+    border-color: var(--danger);
+    background: var(--danger);
+    color: #fff;
+  }
+  .dock-key-btn.missed {
+    border-color: var(--warning);
+    background: var(--warning-soft);
+    color: var(--warning);
+  }
+  .dock-key-btn.locked:not(.correct):not(.wrong):not(.missed) {
+    opacity: 0.42;
+  }
+  .dock-judge-btn { font-size: 14.5px; }
+  .dock-rate-btn { font-size: 13px; font-weight: 600; }
+  .dock-reveal-btn {
+    border-color: var(--primary);
+    background: var(--primary-soft);
+    color: var(--primary);
     font-size: 14px;
+  }
+  .dock-nav-row {
+    display: flex;
+    gap: 7px;
+    height: 42px;
+  }
+  .dock-prev-btn {
+    flex: 0 0 88px;
+    height: 42px;
+    padding: 0 8px;
+    font-size: 13.5px;
+  }
+  .dock-center-btn {
+    flex: 1;
+    height: 42px;
+    padding: 0 8px;
+    font-size: 13.5px;
+    white-space: nowrap;
+  }
+  .dock-next-btn {
+    flex: 0 0 128px;
+    height: 42px;
+    padding: 0 10px;
+    font-size: 14.5px;
+    font-weight: 700;
   }
 
   /* Exam & Browse on Mobile */
