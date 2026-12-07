@@ -20,9 +20,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 MAX_BODY_BYTES = 262144
-MAX_BATCH_ITEMS = 120
+MAX_BATCH_ITEMS = 80
 RATE_WINDOW_SEC = 60.0
-RATE_MAX_POSTS = 240
+RATE_MAX_POSTS = 90
+RECORD_DEDUP_SEC = 600.0
+RECORD_HOUR_WINDOW_SEC = 3600.0
+RECORD_MAX_PER_HOUR = 400
+DOUBT_RATE_MAX_PER_MIN = 20
+DOUBT_TRACK_SEC = 86400.0
+MAX_DEDUP_ENTRIES = 40000
 SYNC_RATE_MAX_PER_MIN = 60
 CAPTCHA_RATE_MAX_PER_MIN = 30
 SYNC_CREATE_WINDOW_SEC = 3600.0
@@ -33,6 +39,19 @@ MAX_ACTIVE_CAPTCHAS = 4000
 SYNC_TOKEN_TTL_SEC = 30 * 86400
 PIN_FAIL_WINDOW_SEC = 600.0
 PIN_FAIL_MAX = 6
+
+ALLOWED_SYNC_KEYS = {
+    "theme",
+    "records",
+    "wrongBook",
+    "favorites",
+    "doubts",
+    "notes",
+    "daily",
+    "settings",
+    "lastSession",
+    "examHistory",
+}
 
 SYNC_ID_RE = re.compile(r"^[A-Z]{4}$")
 SYNC_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ"
@@ -115,10 +134,14 @@ class StatsStore:
         self.lock = threading.Lock()
         self.rate_lock = threading.Lock()
         self.rate_buckets: dict[str, deque] = {}
+        self.record_hour_buckets: dict[str, deque] = {}
+        self.doubt_rate_buckets: dict[str, deque] = {}
         self.sync_rate_buckets: dict[str, deque] = {}
         self.captcha_rate_buckets: dict[str, deque] = {}
         self.create_buckets: dict[str, deque] = {}
         self.pin_fail_buckets: dict[str, deque] = {}
+        self.record_dedup: dict[str, float] = {}  # "ip:qid" -> expires_at
+        self.doubt_votes: dict[str, float] = {}  # "ip:qid" -> expires_at
         self.captchas: dict[str, tuple[str, float, str]] = {}  # token -> (answer, expires_at, ip)
         self.last_rate_prune = time.monotonic()
         self._summary_cache: bytes | None = None
@@ -129,6 +152,7 @@ class StatsStore:
         self.conn.execute("PRAGMA journal_mode=WAL;")
         self.conn.execute("PRAGMA synchronous=NORMAL;")
         self.conn.execute("PRAGMA busy_timeout=5000;")
+        self.conn.execute("PRAGMA wal_autocheckpoint=400;")
         self._init_schema()
 
     @staticmethod
@@ -401,61 +425,111 @@ class StatsStore:
         ).fetchone()
         return (row[0], row[1], row[2]) if row else (0, 0, 0)
 
-    def record_single(self, item: dict) -> dict | None:
+    def _allow_record_for_ip(self, ip: str, qid: str) -> bool:
+        now = time.monotonic()
+        key = f"{ip}:{qid}"
+        with self.rate_lock:
+            if len(self.record_dedup) > MAX_DEDUP_ENTRIES:
+                self.record_dedup = {k: exp for k, exp in self.record_dedup.items() if exp > now}
+                if len(self.record_dedup) > MAX_DEDUP_ENTRIES:
+                    self.record_dedup.clear()
+            exp = self.record_dedup.get(key)
+            if exp and exp > now:
+                return False
+            dq = self.record_hour_buckets.setdefault(ip, deque())
+            cutoff = now - RECORD_HOUR_WINDOW_SEC
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            if len(dq) >= RECORD_MAX_PER_HOUR:
+                return False
+            dq.append(now)
+            self.record_dedup[key] = now + RECORD_DEDUP_SEC
+            return True
+
+    def record_single(self, item: dict, ip: str = "") -> dict | None:
         parsed = self._sanitize_item(item)
         if not parsed:
             return None
         qid, correct, keys = parsed
         now_ts = int(time.time())
+        accepted = self._allow_record_for_ip(ip, qid) if ip else True
         with self.lock:
-            self._record_one_unlocked(qid, correct, keys, now_ts)
-            self.conn.commit()
-            self._summary_cache = None
+            if accepted:
+                self._record_one_unlocked(qid, correct, keys, now_ts)
+                self.conn.commit()
+                self._summary_cache = None
             stat = self._get_question_stat_unlocked(qid)
             total_a, total_c, total_d = self._get_totals_unlocked()
         return {"ok": True, "id": qid, "stat": stat, "totalAttempts": total_a, "totalCorrect": total_c, "totalDoubts": total_d}
 
-    def record_doubt(self, qid, action: str = "add") -> dict | None:
+    def record_doubt(self, qid, action: str = "add", ip: str = "") -> dict | None:
         if not isinstance(qid, str) or qid not in self.valid_questions:
             return None
+        if ip and not self._check_bucket(self.doubt_rate_buckets, ip, RATE_WINDOW_SEC, DOUBT_RATE_MAX_PER_MIN):
+            return {"ok": False, "rateLimited": True, "error": "存疑操作过于频繁，请稍后再试"}
         delta = -1 if str(action).lower() == "remove" else 1
+        apply_db = True
+        if ip:
+            now = time.monotonic()
+            vkey = f"{ip}:{qid}"
+            with self.rate_lock:
+                if len(self.doubt_votes) > MAX_DEDUP_ENTRIES:
+                    self.doubt_votes = {k: exp for k, exp in self.doubt_votes.items() if exp > now}
+                    if len(self.doubt_votes) > MAX_DEDUP_ENTRIES:
+                        self.doubt_votes.clear()
+                existing_exp = self.doubt_votes.get(vkey, 0.0)
+                has_voted = existing_exp > now
+                if delta > 0:
+                    if has_voted:
+                        apply_db = False
+                    else:
+                        self.doubt_votes[vkey] = now + DOUBT_TRACK_SEC
+                else:
+                    if not has_voted:
+                        apply_db = False
+                    else:
+                        self.doubt_votes.pop(vkey, None)
         now_ts = int(time.time())
         with self.lock:
-            if delta > 0:
-                self.conn.execute(
-                    """
-                    INSERT INTO question_stats (q_id, attempts, correct, doubts, updated_at)
-                    VALUES (?, 0, 0, 1, ?)
-                    ON CONFLICT(q_id) DO UPDATE SET
-                        doubts = doubts + 1,
-                        updated_at = excluded.updated_at
-                    """,
-                    (qid, now_ts),
-                )
-            else:
-                self.conn.execute(
-                    """
-                    UPDATE question_stats
-                    SET doubts = CASE WHEN doubts > 0 THEN doubts - 1 ELSE 0 END,
-                        updated_at = ?
-                    WHERE q_id = ?
-                    """,
-                    (now_ts, qid),
-                )
-            self.conn.commit()
-            self._summary_cache = None
+            if apply_db:
+                if delta > 0:
+                    self.conn.execute(
+                        """
+                        INSERT INTO question_stats (q_id, attempts, correct, doubts, updated_at)
+                        VALUES (?, 0, 0, 1, ?)
+                        ON CONFLICT(q_id) DO UPDATE SET
+                            doubts = doubts + 1,
+                            updated_at = excluded.updated_at
+                        """,
+                        (qid, now_ts),
+                    )
+                else:
+                    self.conn.execute(
+                        """
+                        UPDATE question_stats
+                        SET doubts = CASE WHEN doubts > 0 THEN doubts - 1 ELSE 0 END,
+                            updated_at = ?
+                        WHERE q_id = ?
+                        """,
+                        (now_ts, qid),
+                    )
+                self.conn.commit()
+                self._summary_cache = None
             stat = self._get_question_stat_unlocked(qid)
             total_a, total_c, total_d = self._get_totals_unlocked()
         return {"ok": True, "id": qid, "stat": stat, "totalAttempts": total_a, "totalCorrect": total_c, "totalDoubts": total_d}
 
-    def record_batch(self, items: list) -> dict:
+    def record_batch(self, items: list, ip: str = "") -> dict:
         if not isinstance(items, list):
             return {"ok": False, "error": "invalid items"}
         cleaned = []
+        seen_in_batch = set()
         for it in items[:MAX_BATCH_ITEMS]:
             p = self._sanitize_item(it)
-            if p:
-                cleaned.append(p)
+            if p and p[0] not in seen_in_batch:
+                seen_in_batch.add(p[0])
+                if not ip or self._allow_record_for_ip(ip, p[0]):
+                    cleaned.append(p)
         now_ts = int(time.time())
         with self.lock:
             for qid, correct, keys in cleaned:
@@ -558,7 +632,8 @@ class StatsStore:
     def _serialize_sync_data(data) -> str | None:
         if not isinstance(data, dict) or not isinstance(data.get("records"), dict):
             return None
-        raw = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        sanitized = {k: v for k, v in data.items() if k in ALLOWED_SYNC_KEYS}
+        raw = json.dumps(sanitized, ensure_ascii=False, separators=(",", ":"))
         if len(raw.encode("utf-8")) > MAX_BODY_BYTES - 2048:
             return None
         return raw
@@ -736,13 +811,29 @@ def make_handler(store: StatsStore):
             pass
 
         def _client_ip(self) -> str:
+            # Trust X-Real-IP first (set directly by local Nginx to $remote_addr, immune to XFF spoofing)
+            xri = self.headers.get("X-Real-IP", "").strip()
+            if xri:
+                return xri
             xff = self.headers.get("X-Forwarded-For", "")
             if xff:
-                return xff.split(",")[0].strip()
-            xri = self.headers.get("X-Real-IP", "")
-            if xri:
-                return xri.strip()
+                return xff.split(",")[-1].strip()
             return self.client_address[0]
+
+        def _is_origin_allowed(self) -> bool:
+            origin = self.headers.get("Origin", "").strip()
+            if not origin or origin == "null":
+                return True
+            try:
+                ohost = (urlparse(origin).hostname or "").lower()
+            except Exception:
+                return False
+            req_host = (self.headers.get("Host", "").split(":")[0] or "").lower()
+            if ohost in ("localhost", "127.0.0.1") or (req_host and ohost == req_host):
+                return True
+            if ohost.endswith("xn--dlqv1xmqa933btsgpy4af7a8zhr16d.xyz"):
+                return True
+            return False
 
         def _send_bytes(self, status: int, body: bytes):
             self.send_response(status)
@@ -781,6 +872,9 @@ def make_handler(store: StatsStore):
                 self._send_json(404, {"ok": False, "error": "not found"})
 
         def do_POST(self):
+            if not self._is_origin_allowed():
+                self._send_json(403, {"ok": False, "error": "forbidden origin"})
+                return
             ip = self._client_ip()
             if not store.check_rate_limit(ip):
                 self._send_json(429, {"ok": False, "error": "rate limit exceeded"})
@@ -791,18 +885,21 @@ def make_handler(store: StatsStore):
                 self._send_json(400, {"ok": False, "error": "invalid json"})
                 return
             if path in ("/record", "/api/stats/record"):
-                res = store.record_single(data)
+                res = store.record_single(data, ip)
                 if not res:
                     self._send_json(400, {"ok": False, "error": "invalid question id"})
                     return
                 self._send_json(200, res)
             elif path in ("/batch", "/api/stats/batch"):
-                res = store.record_batch(data.get("items"))
+                res = store.record_batch(data.get("items"), ip)
                 self._send_json(200 if res.get("ok") else 400, res)
             elif path in ("/doubt", "/api/stats/doubt"):
-                res = store.record_doubt(data.get("id"), data.get("action", "add"))
+                res = store.record_doubt(data.get("id"), data.get("action", "add"), ip)
                 if not res:
                     self._send_json(400, {"ok": False, "error": "invalid question id"})
+                    return
+                if res.get("rateLimited"):
+                    self._send_json(429, res)
                     return
                 self._send_json(200, res)
             elif path in ("/sync/create", "/api/stats/sync/create"):

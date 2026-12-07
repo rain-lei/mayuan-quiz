@@ -6,10 +6,10 @@
   const QUESTION_MAP = new Map(QUESTIONS.map((q) => [q.id, q]));
 
   const SECTION_META = {
-    single: { label: "单选题", tagClass: "tag-single", desc: "每题1个正确答案，已对照2023版教材校订" },
-    multiple: { label: "多选题", tagClass: "tag-multiple", desc: "支持4项与5项多选，漏选错选均有提示" },
-    judge: { label: "判断题", tagClass: "tag-judge", desc: "已去重并核对2023版教材解析" },
-    short: { label: "知识卡片", tagClass: "tag-short", desc: "高频综合考点精讲，含核心结论、教材解析与客观题陷阱" },
+    single: { label: "单选题", tagClass: "tag-single", desc: "单选客观题，附教材页码解析" },
+    multiple: { label: "多选题", tagClass: "tag-multiple", desc: "含四选与五选，错选漏选均有提示" },
+    judge: { label: "判断题", tagClass: "tag-judge", desc: "判断正误题，附教材依据" },
+    short: { label: "知识卡片", tagClass: "tag-short", desc: "高频考点整理，含结论要点、教材解析与关联客观题" },
   };
 
   const CHAPTERS = [
@@ -356,7 +356,7 @@
       showToast("已取消该题答案存疑标记");
     } else {
       store.doubts[qId] = Date.now();
-      showToast("🚩 已标记该题答案存疑");
+      showToast("已标记该题答案存疑");
     }
     saveState();
 
@@ -515,7 +515,7 @@
       const tone = isLowSample ? "" : getRateTone(pct, q);
       const peerPct = Math.round(getBucketPriorRate(getStatBucket(q)) * 100);
       pills.push(
-        `<span class="stat-pill ${tone}" title="${isLowSample ? "作答不足 5 次，统计存在偶然波动" : `实测答对 ${st.c}/${st.a} · 同题型均值 ${peerPct}%`}">📊 全站正确率 ${pct}%（${st.a} 次作答${isLowSample ? " · 样本较少" : ""}）</span>`
+        `<span class="stat-pill ${tone}" title="${isLowSample ? "作答不足 5 次，统计存在偶然波动" : `实测答对 ${st.c}/${st.a} · 同题型均值 ${peerPct}%`}">全站正确率 ${pct}%（${st.a} 次作答${isLowSample ? " · 样本较少" : ""}）</span>`
       );
 
       if ((q.section === "single" || q.section === "multiple") && st.o && st.a >= 3) {
@@ -549,13 +549,13 @@
     const rec = store.records[q.id];
     if (rec && rec.attempts > 0) {
       const selfPct = Math.round((rec.correctCount / rec.attempts) * 100);
-      pills.push(`<span class="stat-pill rate-self">👤 个人命中 ${rec.correctCount}/${rec.attempts}（${selfPct}%）</span>`);
+      pills.push(`<span class="stat-pill rate-self">个人命中 ${rec.correctCount}/${rec.attempts}（${selfPct}%）</span>`);
     }
 
     const di = remoteStats.available ? getDoubtInfo(q.id) : null;
     if (di) {
       pills.push(
-        `<span class="stat-pill ${di.high ? "rate-doubt-high" : "rate-doubt"}" title="已有 ${di.count} 人次标记本题答案存疑（作答 ${di.attempts} 次）">🚩 存疑比例 ${di.pct}%（${di.count}/${di.denom}）</span>`
+        `<span class="stat-pill ${di.high ? "rate-doubt-high" : "rate-doubt"}" title="已有 ${di.count} 人次标记本题答案存疑（作答 ${di.attempts} 次）">存疑比例 ${di.pct}%（${di.count}/${di.denom}）</span>`
       );
     }
 
@@ -761,7 +761,7 @@
     }
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute("content", store.theme === "dark" ? "#0f1216" : "#b42318");
+      metaTheme.setAttribute("content", store.theme === "dark" ? "#121417" : "#2563eb");
     }
   }
 
@@ -939,34 +939,34 @@
       {
         key: "both",
         tone: "tone-gold",
-        title: "⭐ 两年重合必背",
-        desc: "2025 与 2026 真题均考到的最高频核心母题",
+        title: "两年重合题",
+        desc: "2025 与 2026 两年均有考查的核心题",
         qs: filteredPool.filter((q) => q.is2025 && q.is2026),
-        practiceTitle: `⭐ 2025+2026两年重合必背${filterSuffix}`,
+        practiceTitle: `两年重合题${filterSuffix}`,
       },
       {
         key: "2026",
         tone: "tone-orange",
-        title: "🔥 2026 真题专题",
-        desc: "整合 2026 考场原题与回忆还原题，含完整解析",
+        title: "2026 真题",
+        desc: "2026 真题与回忆整理题",
         qs: filteredPool.filter((q) => q.is2026),
-        practiceTitle: `🔥 2026真题专题${filterSuffix}`,
+        practiceTitle: `2026 真题${filterSuffix}`,
       },
       {
         key: "2025",
         tone: "tone-blue",
-        title: "📅 2025 共享真题",
-        desc: "2025 共享题库完整整合，对照 2023 版教材校订",
+        title: "2025 共享真题",
+        desc: "2025 共享题库校订版",
         qs: filteredPool.filter((q) => q.is2025),
-        practiceTitle: `📅 2025共享真题专题${filterSuffix}`,
+        practiceTitle: `2025 共享真题${filterSuffix}`,
       },
       {
         key: "rpdf",
         tone: "tone-teal",
-        title: "📑 复习笔记重点",
-        desc: "对应手写复习笔记高频考点与新增补充题目",
+        title: "复习笔记重点",
+        desc: "复习笔记对应考点与补充题",
         qs: filteredPool.filter((q) => q.inReviewPdf),
-        practiceTitle: `📑 手写复习笔记高频考点${filterSuffix}`,
+        practiceTitle: `复习笔记重点${filterSuffix}`,
       },
     ];
 
@@ -988,7 +988,7 @@
             </div>
             <div class="topic-card-actions">
               <button class="btn btn-primary btn-sm" data-topic-all="${tp.key}">开始刷题</button>
-              <button class="btn btn-soft btn-sm" data-topic-unmastered="${tp.key}">未做+错题 (${left})</button>
+              <button class="btn btn-soft btn-sm" data-topic-unmastered="${tp.key}">未掌握 (${left})</button>
             </div>
           </div>
         `;
@@ -1024,7 +1024,7 @@
             </div>
             <div class="type-card-actions">
               <button class="btn btn-primary btn-sm" data-action="sec-order" data-sec="${secKey}">顺序刷题</button>
-              <button class="btn btn-soft btn-sm" data-action="sec-unmastered" data-sec="${secKey}">未做+错题 (${s.unmastered})</button>
+              <button class="btn btn-soft btn-sm" data-action="sec-unmastered" data-sec="${secKey}">未掌握 (${s.unmastered})</button>
               <button class="btn btn-sm" data-action="sec-unseen" data-sec="${secKey}">仅未做 (${s.unseen})</button>
               <button class="btn btn-sm" data-action="sec-random" data-sec="${secKey}">乱序</button>
               <button class="btn btn-sm" data-action="sec-recite" data-sec="${secKey}">背题</button>
@@ -1037,24 +1037,23 @@
     container.innerHTML = `
       <div class="card hero-card">
         <div>
-          <div class="hero-kicker">📖 2023版教材校订 · 全库 ${stats.total} 题带页码解析</div>
           <h1 class="hero-title">马克思主义基本原理</h1>
           <p class="hero-desc">
-            整合 2025 共享真题（<strong>${count2025}</strong> 题）、2026 真题（<strong>${count2026}</strong> 题）与两年重合高频题（<strong>${countBoth}</strong> 题），支持未做+错题优先、选项乱序解析同步与仿真模考。
+            2023 年版教材校订 · 共 ${stats.total} 题（含 2025 真题 ${count2025} 题、2026 真题 ${count2026} 题、重合题 ${countBoth} 题），附课本页码与解析。
           </p>
           <div class="hero-actions">
             ${
               hasResume
-                ? `<button class="btn btn-primary btn-lg" id="homeResumeBtn">▶ 继续上次进度（第 ${(store.lastSession.index || 0) + 1}/${store.lastSession.ids.length} 题）</button>`
-                : `<button class="btn btn-primary btn-lg" id="homeStartAllBtn">▶ 开始顺序刷题${filterSuffix}</button>`
+                ? `<button class="btn btn-primary btn-lg" id="homeResumeBtn">继续练习（第 ${(store.lastSession.index || 0) + 1}/${store.lastSession.ids.length} 题）</button>`
+                : `<button class="btn btn-primary btn-lg" id="homeStartAllBtn">顺序练习${filterSuffix}</button>`
             }
-            <button class="btn btn-soft btn-lg" id="homeUnmasteredBtn">🎯 未做+错题 (${filteredUnmasteredCount})</button>
-            <button class="btn btn-lg" id="homeRandomAllBtn">🔀 随机刷 (${filteredPool.length})</button>
+            <button class="btn btn-soft btn-lg" id="homeUnmasteredBtn">未掌握 (${filteredUnmasteredCount})</button>
+            <button class="btn btn-lg" id="homeRandomAllBtn">随机练习 (${filteredPool.length})</button>
           </div>
           <div class="hero-quick-links">
-            <button class="hero-link-btn" id="homeWrongBtn">📕 错题本 (${stats.wrongCount})</button>
+            <button class="hero-link-btn" id="homeWrongBtn">错题本 (${stats.wrongCount})</button>
             <button class="hero-link-btn" id="homeFavBtn">☆ 收藏夹 (${stats.favCount})</button>
-            <button class="hero-link-btn" id="homeMockExamQuickBtn">📝 期末仿真考</button>
+            <button class="hero-link-btn" id="homeMockExamQuickBtn">模拟考试</button>
           </div>
           <div class="type-filter-bar" aria-label="刷题题型筛选">
             <span class="type-filter-label">刷题题型筛选：</span>
@@ -1123,8 +1122,8 @@
       </div>
 
       <div class="section-heading">
-        <h2>高频真题与精选专题</h2>
-        <span style="font-size:12.5px;color:var(--text-muted);">每套专题均支持「全套」或「未做+错题」攻坚</span>
+        <h2>真题与专题</h2>
+        <span style="font-size:12.5px;color:var(--text-muted);">支持整套顺序练习或仅刷未掌握题目</span>
       </div>
       <div class="topic-grid">${topicCardsHtml}</div>
 
@@ -1162,18 +1161,18 @@
                  .join("")}
              </div>`
           : `<div class="community-empty">
-               🌱 <strong>全站匿名统计已实时开启！</strong><br />
-               每当你和其他同学在线作答，系统会自动汇总每道题的全站正确率与各选项分布，并在此生成「全站易错 Top 50」冲刺榜单。快去刷几道题点亮榜单吧！
+               <strong>全站统计已开启</strong><br />
+               每当你和其他同学在线作答，系统会自动汇总每道题的全站正确率与各选项分布，并在此生成「全站易错 Top 50」冲刺榜单。作答后会自动更新统计。
              </div>`;
         const doubtQCount = QUESTIONS.filter((q) => getDoubtInfo(q.id)).length;
         return `
           <div class="section-heading">
-            <h2>全站在线正确率 · 高频易错榜</h2>
+            <h2>全站作答统计</h2>
             <span style="font-size:12.5px;color:var(--text-muted);">作答 ≥ ${hardRes.minAttempts} 次入榜（${hardRes.qualifiedCount} 题）· 同题型基准校正防多选霸榜</span>
           </div>
           <div class="card community-card">
             <div>
-              <div style="font-size:16px;font-weight:700;">🔥 大家最容易做错的题</div>
+              <div style="font-size:15px;font-weight:600;">易错题排行</div>
               <div class="community-meta">
                 <span>累计作答 <strong>${remoteStats.totalAttempts}</strong> 次</span>
                 <span>均正确率 <strong>${remoteStats.totalAttempts ? avgAcc + "%" : "—"}</strong></span>
@@ -1183,11 +1182,11 @@
                 题型基准：单选 ${pSingle}% · 四选多选 ${pMulti4}% · 五选多选 ${pMulti5}% · 判断 ${pJudge}%
               </div>
               <div class="community-actions">
-                <button class="btn btn-primary btn-sm" id="homeHardTop50Btn" ${hardest.length ? "" : "disabled"}>🔥 刷全站易错 Top ${Math.min(50, hardest.length || 50)}</button>
-                <button class="btn btn-soft btn-sm" id="homeHardBrowseBtn">📉 查看完整正确率排行</button>
+                <button class="btn btn-primary btn-sm" id="homeHardTop50Btn" ${hardest.length ? "" : "disabled"}>刷易错 Top ${Math.min(50, hardest.length || 50)}</button>
+                <button class="btn btn-soft btn-sm" id="homeHardBrowseBtn">查看完整排行</button>
                 ${
                   doubtQCount > 0
-                    ? `<button class="btn btn-warning btn-sm" id="homeDoubtBrowseBtn">🚩 答案存疑榜 (${doubtQCount}题)</button>`
+                    ? `<button class="btn btn-warning btn-sm" id="homeDoubtBrowseBtn">存疑题 (${doubtQCount}题)</button>`
                     : ""
                 }
                 <button class="btn btn-sm" id="homeRefreshStatsBtn">↻ 刷新数据</button>
@@ -1199,14 +1198,14 @@
       })()}
 
       <div class="section-heading">
-        <h2>按题型专项复习</h2>
-        <button class="btn btn-sm" id="homeMockExamBtn">📝 进入模拟考试</button>
+        <h2>题型练习</h2>
+        <button class="btn btn-sm" id="homeMockExamBtn">模拟考试</button>
       </div>
       <div class="section-grid">${sectionCardsHtml}</div>
 
       <div class="section-heading">
-        <h2>按 2023 版教材章节复习</h2>
-        <span style="font-size:12.5px;color:var(--text-muted);">全题库 100% 已标注课本章节页码与解析</span>
+        <h2>章节练习</h2>
+        <span style="font-size:12.5px;color:var(--text-muted);">按 2023 年版教材目录划分</span>
       </div>
       <div class="chapter-grid">
         ${CHAPTERS.map((ch, idx) => {
@@ -1239,13 +1238,13 @@
 
       <div class="card utility-bar">
         <div class="utility-info">
-          💡 支持 <strong>4 位字母云端同步码</strong>（可设验证码防误改）跨设备同步进度，也支持本地导出 JSON 备份与键盘快捷键刷题。
+          支持 4 位同步码跨设备同步进度，也可导出本地 JSON 备份。
         </div>
         <div class="utility-actions">
-          <button class="btn btn-soft btn-sm" id="homeSyncBtn">☁️ 云端同步${store.syncId ? ` (${store.syncId})` : ""}</button>
-          <button class="btn btn-sm" id="exportDataBtn">⬇ 导出进度</button>
-          <button class="btn btn-sm" id="importDataBtn">⬆ 导入恢复</button>
-          <button class="btn btn-sm btn-danger-outline" id="resetDataBtn">🗑 重置全部记录</button>
+          <button class="btn btn-soft btn-sm" id="homeSyncBtn">云端同步${store.syncId ? ` (${store.syncId})` : ""}</button>
+          <button class="btn btn-sm" id="exportDataBtn">导出进度</button>
+          <button class="btn btn-sm" id="importDataBtn">导入恢复</button>
+          <button class="btn btn-sm btn-danger-outline" id="resetDataBtn">重置全部记录</button>
         </div>
       </div>
     `;
@@ -1277,7 +1276,7 @@
         .map((q) => q.id);
       const otherUnmastered = filteredPool.filter((q) => !store.wrongBook[q.id] && isUnmastered(q.id)).map((q) => q.id);
       startPractice([...wrongIds, ...otherUnmastered], {
-        title: `🎯 未做+错题攻坚${filterSuffix}`,
+        title: `未掌握攻坚${filterSuffix}`,
         mode: "wrong",
         reciteMode: false,
       });
@@ -1370,7 +1369,7 @@
         const hardRes = getHardestQuestionsResult(true);
         const hardestIds = hardRes.list.slice(0, 50).map((q) => q.id);
         startPractice(hardestIds, {
-          title: `🔥 全站高频易错 Top ${hardestIds.length}${filterSuffix}`,
+          title: `全站易错 Top ${hardestIds.length}${filterSuffix}`,
           mode: "custom",
           reciteMode: false,
         });
@@ -1407,7 +1406,7 @@
         const hardestIds = hardRes.list.map((q) => q.id);
         const startIdx = Math.max(0, hardestIds.indexOf(qid));
         startPractice(hardestIds, {
-          title: `🔥 全站易错榜攻坚${filterSuffix}`,
+          title: `全站易错题${filterSuffix}`,
           mode: "custom",
           startIndex: startIdx,
           reciteMode: false,
@@ -1497,7 +1496,7 @@
     const container = document.getElementById("view-practice");
     const { ids, index, title, mode } = runtime.practice;
     if (!ids.length) {
-      container.innerHTML = `<div class="card empty-state"><div class="empty-state-icon">📚</div><h3>暂无刷题队列</h3><p>请返回总览选择题目开始复习</p></div>`;
+      container.innerHTML = `<div class="card empty-state"><h3>暂无刷题队列</h3><p>请返回总览选择题目开始复习</p></div>`;
       return;
     }
 
@@ -1643,18 +1642,17 @@
       bodyHtml = !showAnswer
         ? `
           <div class="kcard-cover" id="revealShortBtn" role="button" tabindex="0">
-            <div class="kcard-cover-icon">💡</div>
-            <div class="kcard-cover-title">先在脑海中回忆核心要点与客观题易错陷阱</div>
-            <div class="kcard-cover-sub">点击翻开知识卡片，查看核心结论、教材深度解析与关联客观题（快捷键 Space / Enter）</div>
-            <span class="btn btn-primary btn-sm" style="margin-top:6px;">👁 翻开知识卡片</span>
+                        <div class="kcard-cover-title">先回忆核心要点，再点击查看结论与解析</div>
+            <div class="kcard-cover-sub">按 Space 或 Enter 翻开卡片</div>
+            <span class="btn btn-primary btn-sm" style="margin-top:6px;">翻开知识卡片</span>
           </div>
         `
         : `
           <div class="short-answer-box kcard-back">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
-              <div class="short-answer-label" style="margin:0;">📌 核心结论速记</div>
+              <div class="short-answer-label" style="margin:0;">核心结论速记</div>
               <button class="btn btn-sm doubt-btn ${isDoubtShort ? "active" : ""}" id="doubtQuestionBtn" title="觉得本卡片结论或解析有误？点击标记存疑">
-                ${isDoubtShort ? "🚩 已存疑" : "🚩 内容存疑"}${diShort ? ` (${diShort.pct}%)` : ""}
+                ${isDoubtShort ? "已存疑" : "内容存疑"}${diShort ? ` (${diShort.pct}%)` : ""}
               </button>
             </div>
             ${statsStripHtml}
@@ -1663,7 +1661,7 @@
               keyPoints.length
                 ? `
                   <div class="kcard-points">
-                    <div class="kcard-sublabel">🎯 核心要点拆解</div>
+                    <div class="kcard-sublabel">核心要点拆解</div>
                     <ul class="kcard-point-list">
                       ${keyPoints.map((pt) => `<li>${escHtml(pt)}</li>`).join("")}
                     </ul>
@@ -1671,12 +1669,12 @@
                 `
                 : ""
             }
-            ${q.source ? `<div style="margin-top:10px;"><span class="source-line">📖 课本来源：${escHtml(q.source)}</span></div>` : ""}
+            ${q.source ? `<div style="margin-top:10px;"><span class="source-line">课本来源：${escHtml(q.source)}</span></div>` : ""}
             ${
               explainBlocksHtml
                 ? `
                   <div class="kcard-explain">
-                    <div class="kcard-sublabel">🔍 解析与客观题考法提示</div>
+                    <div class="kcard-sublabel">解析与客观题考法提示</div>
                     ${explainBlocksHtml}
                   </div>
                 `
@@ -1687,8 +1685,8 @@
                 ? `
                   <div class="kcard-related-box">
                     <div class="kcard-related-head">
-                      <span class="kcard-sublabel" style="margin:0;">🔗 关联客观题实战 (${relatedQs.length}题)</span>
-                      <button class="btn btn-soft btn-sm" id="practiceRelatedBtn">▶ 刷这 ${relatedQs.length} 道关联客观题</button>
+                      <span class="kcard-sublabel" style="margin:0;">关联客观题实战 (${relatedQs.length}题)</span>
+                      <button class="btn btn-soft btn-sm" id="practiceRelatedBtn">练习这 ${relatedQs.length} 道关联题</button>
                     </div>
                     <div class="kcard-related-list">
                       ${relatedQs
@@ -1721,7 +1719,7 @@
     if (q.section !== "short" && showAnswer) {
       const correctDisplay = formatAnswerKeysForDisplay(q, displayedOpts);
       let boxCls = "feedback-box";
-      let headline = `<span>📖 参考答案：<strong>${escHtml(correctDisplay)}</strong></span>`;
+      let headline = `<span>参考答案：<strong>${escHtml(correctDisplay)}</strong></span>`;
       if (pState.submitted) {
         boxCls += pState.isCorrect ? " is-correct" : " is-wrong";
         headline = pState.isCorrect
@@ -1738,7 +1736,7 @@
             ${headline}
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <button class="btn btn-sm doubt-btn ${isDoubtObj ? "active" : ""}" id="doubtQuestionBtn" title="觉得本题答案或解析有误？点击标记存疑">
-                ${isDoubtObj ? "🚩 已存疑" : "🚩 答案存疑"}${diObj ? ` (${diObj.pct}%)` : ""}
+                ${isDoubtObj ? "已存疑" : "答案存疑"}${diObj ? ` (${diObj.pct}%)` : ""}
               </button>
               ${
                 wrongEntry
@@ -1748,7 +1746,7 @@
             </div>
           </div>
           ${statsStripHtml}
-          ${q.source ? `<div><span class="source-line">📖 课本来源：${escHtml(q.source)}</span></div>` : ""}
+          ${q.source ? `<div><span class="source-line">课本来源：${escHtml(q.source)}</span></div>` : ""}
           ${displayExplain ? `<div class="feedback-explain"><strong>解析：</strong>${escHtml(displayExplain)}</div>` : ""}
           ${q.extra ? `<div class="feedback-extra"><strong>补充来源：</strong>${escHtml(q.extra)}</div>` : ""}
         </div>
@@ -1871,7 +1869,7 @@
         .join("");
     } else if (q.section === "short") {
       dockKeysHtml = !showAnswer
-        ? `<button class="dock-key-btn dock-reveal-btn" data-dock-reveal="1">👁 翻开知识卡片</button>`
+        ? `<button class="dock-key-btn dock-reveal-btn" data-dock-reveal="1">翻开知识卡片</button>`
         : `
             <button class="dock-key-btn dock-rate-btn ${pState.selfRate === "mastered" ? "correct" : ""}" data-self-rate="mastered">✓ 已掌握</button>
             <button class="dock-key-btn dock-rate-btn ${pState.selfRate === "fuzzy" ? "missed" : ""}" data-self-rate="fuzzy">⚠ 需复习</button>
@@ -1879,7 +1877,7 @@
           `;
     }
 
-    let dockCenterBtnHtml = `<button class="btn dock-center-btn" id="dockSheetBtn">🗂 答题卡</button>`;
+    let dockCenterBtnHtml = `<button class="btn dock-center-btn" id="dockSheetBtn">答题卡</button>`;
     if (q.multiSelect && !showAnswer) {
       dockCenterBtnHtml = `<button class="btn dock-center-btn ${pState.selected.length ? "btn-soft" : ""}" id="dockSubmitMultiBtn" ${pState.selected.length ? "" : "disabled"}>✓ 提交${pState.selected.length ? ` (${pState.selected.length})` : ""}</button>`;
     } else if (pState.submitted || pState.revealed) {
@@ -1910,13 +1908,13 @@
         </div>
         <div class="practice-controls">
           <button class="toggle-chip ${recite ? "active" : ""}" id="toggleReciteBtn" title="快捷键 R">
-            📖 背题模式
+            背题模式
           </button>
           <button class="toggle-chip ${store.settings.shuffleOptions ? "active" : ""}" id="toggleShuffleOptBtn" title="打乱选择题选项顺序">
-            🔀 选项乱序
+            选项乱序
           </button>
           <button class="toggle-chip ${store.settings.autoNext ? "active" : ""}" id="toggleAutoNextBtn" title="答对后自动跳到下一题">
-            ⚡ 答对自动下一题
+            答对自动下一题
           </button>
           ${
             mode === "wrong"
@@ -1924,7 +1922,7 @@
               : ""
           }
           <button class="toggle-chip ${store.settings.showSidebar ? "active" : ""}" id="toggleSidebarBtn">
-            🗂 答题卡
+            答题卡
           </button>
         </div>
         ${secFilterStripHtml}
@@ -1940,9 +1938,9 @@
               <span class="tag ${secMeta.tagClass}">${secMeta.label}</span>
               <span class="tag tag-neutral">#${q.number}</span>
               ${q.chapter ? `<span class="tag tag-neutral">${escHtml(q.chapter)}</span>` : ""}
-              ${q.is2026 ? `<span class="tag tag-2026">${q.reconstructed ? "🔥 2026真题还原" : "🔥 2026真题"}</span>` : ""}
-              ${q.is2025 ? `<span class="tag tag-2025">📅 2025真题</span>` : ""}
-              ${q.inReviewPdf ? `<span class="tag tag-rpdf">${q.fromReviewPdf ? "📑 复习笔记新增" : "📑 笔记重点"}</span>` : ""}
+              ${q.is2026 ? `<span class="tag tag-2026">${q.reconstructed ? "2026真题还原" : "2026真题"}</span>` : ""}
+              ${q.is2025 ? `<span class="tag tag-2025">2025真题</span>` : ""}
+              ${q.inReviewPdf ? `<span class="tag tag-rpdf">${q.fromReviewPdf ? "复习笔记新增" : "笔记重点"}</span>` : ""}
               ${q.corrected ? `<span class="tag tag-judge" title="已对照2023年版教材修正或补全">✓ 已校订</span>` : ""}
               ${q.multiInSingle ? `<span class="tag tag-warning">多选提示：原题含 ${q.answers.length} 个答案</span>` : ""}
               ${q.needsReview ? `<span class="tag tag-warning" title="原题库标注待核对或文字不完整">⚠ 原题待核对</span>` : ""}
@@ -1953,7 +1951,7 @@
             </button>
           </div>
 
-          ${q.section === "short" && q.cardTitle ? `<div class="kcard-title">💡 ${escHtml(q.cardTitle)}</div>` : ""}
+          ${q.section === "short" && q.cardTitle ? `<div class="kcard-title">${escHtml(q.cardTitle)}</div>` : ""}
           <div class="question-stem">${escHtml(q.stem)}</div>
 
           ${bodyHtml}
@@ -1961,11 +1959,11 @@
 
           <div class="note-box ${noteExpanded ? "mobile-note-open" : ""}">
             <button type="button" class="mobile-note-toggle" id="mobileNoteToggleBtn">
-              📝 ${noteExpanded ? "收起个人复习笔记" : "添加个人复习笔记"}
+              ${noteExpanded ? "收起个人复习笔记" : "添加个人复习笔记"}
             </button>
             <div class="note-body-wrap">
               <div class="note-header">
-                <span class="note-label">📝 个人复习笔记</span>
+                <span class="note-label">个人复习笔记</span>
                 <span class="hint-text" id="noteSaveHint">${noteText ? "已保存在本地" : "失焦自动保存"}</span>
               </div>
               <textarea class="note-input" id="personalNoteInput" placeholder="记录口诀、易混点或自己的理解...">${escHtml(noteText)}</textarea>
@@ -2381,7 +2379,7 @@
         return st && (st.submitted || st.selfRate) && !st.isCorrect;
       });
       openModal(
-        "🎉 本轮练习已完成",
+        "本轮练习已完成",
         `
           <p>本轮共 <strong>${ids.length}</strong> 题，已作答 <strong>${done}</strong> 题，答对/已掌握 <strong>${right}</strong> 题，本次错题 <strong>${wrongIds.length}</strong> 题。</p>
           ${wrongIds.length ? `<p style="color:var(--text-secondary)">本次做错的题目已自动加入错题本，建议趁热打铁再刷一遍！</p>` : `<p style="color:var(--success)">太棒了！本轮无错题。</p>`}
@@ -2462,7 +2460,7 @@
                     <button class="btn btn-sm btn-danger-outline" data-wrong-remove="${q.id}">移出</button>
                   </div>
                 </div>
-                ${q.section === "short" && q.cardTitle ? `<div class="kcard-browse-title">💡 ${escHtml(q.cardTitle)}</div>` : ""}
+                ${q.section === "short" && q.cardTitle ? `<div class="kcard-browse-title">${escHtml(q.cardTitle)}</div>` : ""}
                 <div class="browse-stem">${escHtml(q.stem)}</div>
                 ${
                   q.options
@@ -2475,7 +2473,7 @@
                     : ""
                 }
                 <div class="browse-ans-box">
-                  ${q.source ? `<div><span class="source-line">📖 ${escHtml(q.source)}</span></div>` : ""}
+                  ${q.source ? `<div><span class="source-line">${escHtml(q.source)}</span></div>` : ""}
                   <strong>${q.section === "short" ? "核心结论" : "答案"}：</strong>${escHtml(ansText)}
                   ${
                     q.section === "short" && Array.isArray(q.keyPoints) && q.keyPoints.length
@@ -2489,7 +2487,7 @@
           })
           .join("")
       : `<div class="card empty-state">
-           <div class="empty-state-icon">🎉</div>
+           
            <h3>${wrongEntries.length ? "该题型下暂无错题" : "错题本空空如也"}</h3>
            <p>${wrongEntries.length ? "试试切换其他题型筛选" : "做错的客观题和标为需复习/不熟悉的知识卡片会自动收录到这里"}</p>
          </div>`;
@@ -2498,17 +2496,17 @@
       <div class="card panel-header-card">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
           <div>
-            <h2 style="margin:0 0 4px;">📕 错题本攻坚（共 ${wrongEntries.length} 题）</h2>
+            <h2 style="margin:0 0 4px;">错题本（${wrongEntries.length} 题）</h2>
             <div style="font-size:13px;color:var(--text-secondary);">
               按错题频次优先排序，刷错题时答对会自动移出（可在刷题页关闭自动移出）。
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn btn-primary" id="startWrongPracticeBtn" ${filtered.length ? "" : "disabled"}>
-              ▶ 刷当前错题 (${filtered.length})
+              练习当前错题 (${filtered.length})
             </button>
             <button class="btn" id="startWrongRandomBtn" ${filtered.length ? "" : "disabled"}>
-              🔀 乱序刷错题
+              乱序练习
             </button>
             <button class="btn btn-danger-outline" id="clearWrongBookBtn" ${wrongEntries.length ? "" : "disabled"}>
               清空错题本
@@ -2616,7 +2614,7 @@
     const historyHtml = store.examHistory.length
       ? `
         <div class="card panel-header-card" style="margin-top:20px;">
-          <h3 style="margin:0 0 12px;font-size:16px;">📊 最近模考成绩</h3>
+          <h3 style="margin:0 0 12px;font-size:16px;">最近模考成绩</h3>
           <div style="display:flex;flex-direction:column;gap:8px;">
             ${store.examHistory
               .slice(0, 6)
@@ -2637,14 +2635,14 @@
 
     container.innerHTML = `
       <div class="section-heading" style="margin-top:0;">
-        <h2>📝 模拟考试</h2>
-        <span style="font-size:12.5px;color:var(--text-muted);">真实考场体验 · 交卷自动归档错题</span>
+        <h2>模拟考试</h2>
+        <span style="font-size:12.5px;color:var(--text-muted);">交卷自动评分并收录错题</span>
       </div>
 
       <div class="card exam-option-bar">
         <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-weight:500;">
           <input type="checkbox" id="examShuffleOptToggle" ${store.settings.examShuffleOptions !== false ? "checked" : ""} />
-          🔀 模考开启选项乱序（仿真机考，成绩单与解析字母自动同步）
+          模考开启选项乱序（仿真机考，成绩单与解析字母自动同步）
         </label>
         <span style="font-size:12.5px;color:var(--text-muted);">多选计分：全对 2 分 · 少选 1 分 · 多选/错选 0 分</span>
       </div>
@@ -2652,7 +2650,7 @@
       <div class="exam-setup-grid">
         <div class="card preset-card" data-preset="final40">
           <div>
-            <span class="tag tag-2026" style="margin-bottom:8px;">🎯 期末原卷题型 · 50分</span>
+            <span class="tag tag-2026" style="margin-bottom:8px;">期末原卷题型 · 50分</span>
             <h3>期末40题原卷仿真</h3>
             <p class="preset-desc">按真题卷结构：20单选(×1分) + 10多选(×2分，少选得1分，多选/错选0分) + 10判断(×1分)，共40题，限时35分钟。</p>
           </div>
@@ -2661,7 +2659,7 @@
 
         <div class="card preset-card" data-preset="sprint40">
           <div>
-            <span class="tag tag-danger" style="margin-bottom:8px;">🔥 考前易错冲刺 · 50分</span>
+            <span class="tag tag-danger" style="margin-bottom:8px;">考前易错冲刺 · 50分</span>
             <h3>高频易错冲刺40题</h3>
             <p class="preset-desc">同样 20单选 + 10多选 + 10判断，优先抽取「你的个人错题 + 全站高频易错陷阱题」，限时35分钟。</p>
           </div>
@@ -2670,7 +2668,7 @@
 
         <div class="card preset-card" data-preset="real2026">
           <div>
-            <span class="tag tag-2026" style="margin-bottom:8px;">🔥 2026真题 · 100分</span>
+            <span class="tag tag-2026" style="margin-bottom:8px;">2026真题 · 100分</span>
             <h3>2026真题高频模拟卷</h3>
             <p class="preset-desc">专抽 2026 真题库：30单选(×1分) + 25多选(×2分，少选得1分，多选/错选0分) + 20判断(×1分)，共75题，限时45分钟。</p>
           </div>
@@ -2957,7 +2955,7 @@
         </div>
         <div class="practice-controls">
           <button class="btn btn-sm btn-danger-outline" id="abortExamBtn">退出考试</button>
-          <button class="btn btn-primary btn-sm" id="submitExamBtn">📤 交卷评分</button>
+          <button class="btn btn-primary btn-sm" id="submitExamBtn">交卷评分</button>
         </div>
       </div>
 
@@ -2976,14 +2974,14 @@
             </button>
           </div>
 
-          ${q.section === "short" && q.cardTitle ? `<div class="kcard-title">💡 ${escHtml(q.cardTitle)}</div>` : ""}
+          ${q.section === "short" && q.cardTitle ? `<div class="kcard-title">${escHtml(q.cardTitle)}</div>` : ""}
           <div class="question-stem">${escHtml(q.stem)}</div>
           ${bodyHtml}
 
           <div class="question-footer">
             <button class="btn" id="examPrevBtn" ${ex.index === 0 ? "disabled" : ""}>← 上一题</button>
             <button class="btn btn-primary" id="examNextBtn">
-              ${ex.index === ex.questions.length - 1 ? "交卷评分 📤" : "下一题 →"}
+              ${ex.index === ex.questions.length - 1 ? "交卷评分" : "下一题 →"}
             </button>
           </div>
         </div>
@@ -3005,9 +3003,9 @@
         ${examDockKeysHtml ? `<div class="dock-keys-row">${examDockKeysHtml}</div>` : ""}
         <div class="dock-nav-row">
           <button class="btn dock-prev-btn" id="dockExamPrevBtn" ${ex.index === 0 ? "disabled" : ""}>← 上一题</button>
-          <button class="btn dock-center-btn ${runtime.mobileExamSheetOpen ? "btn-soft" : ""}" id="dockExamSheetBtn">🗂 答题卡</button>
+          <button class="btn dock-center-btn ${runtime.mobileExamSheetOpen ? "btn-soft" : ""}" id="dockExamSheetBtn">答题卡</button>
           <button class="btn btn-primary dock-next-btn" id="dockExamNextBtn">
-            ${ex.index === ex.questions.length - 1 ? "交卷评分 📤" : "下一题 →"}
+            ${ex.index === ex.questions.length - 1 ? "交卷评分" : "下一题 →"}
           </button>
         </div>
       </div>
@@ -3269,7 +3267,7 @@
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           ${
             wrongDetails.length
-              ? `<button class="btn btn-primary" id="examPracticeWrongBtn">📕 重刷本次 ${wrongDetails.length} 道错题/漏选</button>`
+              ? `<button class="btn btn-primary" id="examPracticeWrongBtn">重刷本次 ${wrongDetails.length} 道错题/漏选</button>`
               : ""
           }
           <button class="btn" id="examAgainBtn">↻ 再考一场</button>
@@ -3323,16 +3321,16 @@
                       if (!st) return "";
                       const pct = Math.round((st.c / st.a) * 100);
                       const isLow = st.a < MIN_RANK_ATTEMPTS;
-                      return `<span class="tag ${isLow ? "tag-neutral" : "tag-" + getRateTone(pct, q)}" title="${isLow ? "作答不足 5 次，统计波动较大" : `实测答对 ${st.c}/${st.a} · 同题型均值 ${Math.round(getBucketPriorRate(getStatBucket(q)) * 100)}%`}">📊 全站 ${pct}% (${st.a}次${isLow ? "·样本少" : ""})</span>`;
+                      return `<span class="tag ${isLow ? "tag-neutral" : "tag-" + getRateTone(pct, q)}" title="${isLow ? "作答不足 5 次，统计波动较大" : `实测答对 ${st.c}/${st.a} · 同题型均值 ${Math.round(getBucketPriorRate(getStatBucket(q)) * 100)}%`}">全站 ${pct}% (${st.a}次${isLow ? "·样本少" : ""})</span>`;
                     })()}
                     ${(() => {
                       const di = remoteStats.available ? getDoubtInfo(q.id) : null;
                       if (!di) return "";
-                      return `<span class="tag ${di.high ? "tag-doubt-high" : "tag-doubt"}" title="共 ${di.count} 人次标记本题答案存疑">🚩 存疑 ${di.pct}% (${di.count})</span>`;
+                      return `<span class="tag ${di.high ? "tag-doubt-high" : "tag-doubt"}" title="共 ${di.count} 人次标记本题答案存疑">存疑 ${di.pct}% (${di.count})</span>`;
                     })()}
                   </div>
                   <div style="display:flex;gap:6px;">
-                    <button class="btn btn-sm doubt-btn ${store.doubts && store.doubts[q.id] ? "active" : ""}" data-res-doubt="${q.id}">${store.doubts && store.doubts[q.id] ? "🚩 已存疑" : "🚩 存疑"}</button>
+                    <button class="btn btn-sm doubt-btn ${store.doubts && store.doubts[q.id] ? "active" : ""}" data-res-doubt="${q.id}">${store.doubts && store.doubts[q.id] ? "已存疑" : "存疑"}</button>
                     <button class="btn btn-sm" data-res-star="${q.id}">${store.favorites[q.id] ? "★ 已收藏" : "☆ 收藏"}</button>
                   </div>
                 </div>
@@ -3348,7 +3346,7 @@
                     : ""
                 }
                 <div class="browse-ans-box">
-                  ${q.source ? `<div><span class="source-line">📖 ${escHtml(q.source)}</span></div>` : ""}
+                  ${q.source ? `<div><span class="source-line">${escHtml(q.source)}</span></div>` : ""}
                   <div><strong>你的作答：</strong>${escHtml(userAnsStr)}</div>
                   <div style="margin-top:4px;"><strong>参考答案：</strong>${escHtml(correctStr)}</div>
                   ${displayExplain ? `<div style="margin-top:4px;color:var(--text-secondary)"><strong>${q.section === "short" ? "考点点拨" : "解析"}：</strong>${escHtml(displayExplain)}</div>` : ""}
@@ -3544,9 +3542,9 @@
                   <div class="question-tags">
                     <span class="tag ${meta.tagClass}">${meta.label} #${q.number}</span>
                     ${q.chapter ? `<span class="tag tag-neutral">${escHtml(q.chapter)}</span>` : ""}
-                    ${q.is2026 ? `<span class="tag tag-2026">${q.reconstructed ? "🔥 2026真题还原" : "🔥 2026真题"}</span>` : ""}
-                    ${q.is2025 ? `<span class="tag tag-2025">📅 2025真题</span>` : ""}
-                    ${q.inReviewPdf ? `<span class="tag tag-rpdf">${q.fromReviewPdf ? "📑 复习笔记新增" : "📑 笔记重点"}</span>` : ""}
+                    ${q.is2026 ? `<span class="tag tag-2026">${q.reconstructed ? "2026真题还原" : "2026真题"}</span>` : ""}
+                    ${q.is2025 ? `<span class="tag tag-2025">2025真题</span>` : ""}
+                    ${q.inReviewPdf ? `<span class="tag tag-rpdf">${q.fromReviewPdf ? "复习笔记新增" : "笔记重点"}</span>` : ""}
                     ${q.corrected ? `<span class="tag tag-judge">✓ 已校订</span>` : ""}
                     ${store.wrongBook[q.id] ? `<span class="tag tag-danger">错题 ×${store.wrongBook[q.id].count}</span>` : ""}
                     ${store.records[q.id] && store.records[q.id].status === "mastered" ? `<span class="tag tag-judge">已掌握</span>` : ""}
@@ -3556,16 +3554,16 @@
                       if (!st) return "";
                       const pct = Math.round((st.c / st.a) * 100);
                       const isLow = st.a < MIN_RANK_ATTEMPTS;
-                      return `<span class="tag ${isLow ? "tag-neutral" : "tag-" + getRateTone(pct, q)}" title="${isLow ? "作答不足 5 次，统计波动较大" : `实测答对 ${st.c}/${st.a} · 同题型均值 ${Math.round(getBucketPriorRate(getStatBucket(q)) * 100)}%`}">📊 全站 ${pct}% (${st.a}次${isLow ? "·样本少" : ""})</span>`;
+                      return `<span class="tag ${isLow ? "tag-neutral" : "tag-" + getRateTone(pct, q)}" title="${isLow ? "作答不足 5 次，统计波动较大" : `实测答对 ${st.c}/${st.a} · 同题型均值 ${Math.round(getBucketPriorRate(getStatBucket(q)) * 100)}%`}">全站 ${pct}% (${st.a}次${isLow ? "·样本少" : ""})</span>`;
                     })()}
                     ${(() => {
                       const di = remoteStats.available ? getDoubtInfo(q.id) : null;
                       if (!di) return "";
-                      return `<span class="tag ${di.high ? "tag-doubt-high" : "tag-doubt"}" title="共 ${di.count} 人次标记本题答案存疑（作答 ${di.attempts} 次）">🚩 存疑 ${di.pct}% (${di.count})</span>`;
+                      return `<span class="tag ${di.high ? "tag-doubt-high" : "tag-doubt"}" title="共 ${di.count} 人次标记本题答案存疑（作答 ${di.attempts} 次）">存疑 ${di.pct}% (${di.count})</span>`;
                     })()}
                     ${
                       store.records[q.id] && store.records[q.id].attempts > 0
-                        ? `<span class="tag tag-neutral">👤 ${store.records[q.id].correctCount}/${store.records[q.id].attempts}</span>`
+                        ? `<span class="tag tag-neutral">${store.records[q.id].correctCount}/${store.records[q.id].attempts}</span>`
                         : ""
                     }
                   </div>
@@ -3575,7 +3573,7 @@
                     <button class="btn btn-sm" data-browse-practice="${q.id}">从这题刷</button>
                   </div>
                 </div>
-                ${q.section === "short" && q.cardTitle ? `<div class="kcard-browse-title">💡 ${highlightText(q.cardTitle, qStr)}</div>` : ""}
+                ${q.section === "short" && q.cardTitle ? `<div class="kcard-browse-title">${highlightText(q.cardTitle, qStr)}</div>` : ""}
                 <div class="browse-stem">${highlightText(q.stem, qStr)}</div>
                 ${
                   q.options
@@ -3590,7 +3588,7 @@
                 ${
                   showAns
                     ? `<div class="browse-ans-box">
-                         ${q.source ? `<div><span class="source-line">📖 ${highlightText(q.source, qStr)}</span></div>` : ""}
+                         ${q.source ? `<div><span class="source-line">${highlightText(q.source, qStr)}</span></div>` : ""}
                          <strong>${q.section === "short" ? "核心结论" : "答案"}：</strong>${highlightText(ansText, qStr)}
                          ${
                            q.section === "short" && Array.isArray(q.keyPoints) && q.keyPoints.length
@@ -3607,23 +3605,23 @@
             `;
           })
           .join("")
-      : `<div class="card empty-state"><div class="empty-state-icon">🔍</div><h3>未找到匹配题目</h3><p>换个关键词或放宽筛选条件试试</p></div>`;
+      : `<div class="card empty-state"><h3>未找到匹配题目</h3><p>换个关键词或放宽筛选条件试试</p></div>`;
 
     container.innerHTML = `
       <div class="card panel-header-card">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
           <div>
-            <h2 style="margin:0 0 4px;">🔍 题库检索</h2>
+            <h2 style="margin:0 0 4px;">题库检索</h2>
             <div style="font-size:13px;color:var(--text-secondary);">
               共匹配 <strong>${matched.length}</strong> 题（输入关键词如“剩余价值”、“否定之否定”、“《共产党宣言》”即可按专题集中刷题）
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn btn-primary" id="practiceFilteredBtn" ${matched.length ? "" : "disabled"}>
-              ▶ 刷当前筛选结果 (${matched.length})
+              练习筛选结果 (${matched.length})
             </button>
             <button class="btn" id="toggleAllAnsBtn">
-              ${runtime.browse.showAllAnswers ? "🙈 隐藏全部答案" : "👁 展开全部答案"}
+              ${runtime.browse.showAllAnswers ? "隐藏全部答案" : "展开全部答案"}
             </button>
           </div>
         </div>
@@ -3652,30 +3650,30 @@
           </select>
           <select class="filter-select" id="browseStatusSelect">
             <option value="all" ${runtime.browse.status === "all" ? "selected" : ""}>全部状态</option>
-            <option value="unmastered" ${runtime.browse.status === "unmastered" ? "selected" : ""}>🎯 未做+错题（未掌握）</option>
+            <option value="unmastered" ${runtime.browse.status === "unmastered" ? "selected" : ""}>未掌握（未掌握）</option>
             <option value="unseen" ${runtime.browse.status === "unseen" ? "selected" : ""}>仅未做题目</option>
             <option value="mastered" ${runtime.browse.status === "mastered" ? "selected" : ""}>已掌握</option>
             <option value="wrong" ${runtime.browse.status === "wrong" ? "selected" : ""}>错题本中</option>
             <option value="favorite" ${runtime.browse.status === "favorite" ? "selected" : ""}>已收藏</option>
             <option value="note" ${runtime.browse.status === "note" ? "selected" : ""}>有个人笔记</option>
-            <option value="is2026" ${runtime.browse.status === "is2026" ? "selected" : ""}>🔥 2026真题（全部）</option>
-            <option value="is2025" ${runtime.browse.status === "is2025" ? "selected" : ""}>📅 2025共享真题（全部）</option>
-            <option value="both2526" ${runtime.browse.status === "both2526" ? "selected" : ""}>⭐ 2025+2026两年重合高频</option>
-            <option value="reconstructed" ${runtime.browse.status === "reconstructed" ? "selected" : ""}>🔥 2026新增还原题</option>
-            <option value="inReviewPdf" ${runtime.browse.status === "inReviewPdf" ? "selected" : ""}>📑 复习笔记重点（全部）</option>
-            <option value="fromReviewPdf" ${runtime.browse.status === "fromReviewPdf" ? "selected" : ""}>📑 复习笔记新增题</option>
+            <option value="is2026" ${runtime.browse.status === "is2026" ? "selected" : ""}>2026真题（全部）</option>
+            <option value="is2025" ${runtime.browse.status === "is2025" ? "selected" : ""}>2025共享真题（全部）</option>
+            <option value="both2526" ${runtime.browse.status === "both2526" ? "selected" : ""}>2025+2026两年重合高频</option>
+            <option value="reconstructed" ${runtime.browse.status === "reconstructed" ? "selected" : ""}>2026新增还原题</option>
+            <option value="inReviewPdf" ${runtime.browse.status === "inReviewPdf" ? "selected" : ""}>复习笔记重点（全部）</option>
+            <option value="fromReviewPdf" ${runtime.browse.status === "fromReviewPdf" ? "selected" : ""}>复习笔记新增题</option>
             <option value="corrected" ${runtime.browse.status === "corrected" ? "selected" : ""}>已校订修正</option>
             <option value="review" ${runtime.browse.status === "review" ? "selected" : ""}>原题待核对</option>
-            <option value="doubted" ${runtime.browse.status === "doubted" ? "selected" : ""}>🚩 有人标记答案存疑</option>
-            <option value="myDoubt" ${runtime.browse.status === "myDoubt" ? "selected" : ""}>🚩 我标记的存疑题</option>
+            <option value="doubted" ${runtime.browse.status === "doubted" ? "selected" : ""}>有人标记答案存疑</option>
+            <option value="myDoubt" ${runtime.browse.status === "myDoubt" ? "selected" : ""}>我标记的存疑题</option>
           </select>
           <select class="filter-select" id="browseSortSelect">
             <option value="default" ${runtime.browse.sort === "default" ? "selected" : ""}>默认题号排序</option>
-            <option value="rate-asc" ${runtime.browse.sort === "rate-asc" ? "selected" : ""}>📉 全站易错榜（同题型校正·作答≥5次优先）</option>
-            <option value="doubt-desc" ${runtime.browse.sort === "doubt-desc" ? "selected" : ""}>🚩 答案存疑比例从高到低</option>
-            <option value="attempts-desc" ${runtime.browse.sort === "attempts-desc" ? "selected" : ""}>🔥 全站作答人次从高到低</option>
-            <option value="rate-desc" ${runtime.browse.sort === "rate-desc" ? "selected" : ""}>📈 全站高正确率（同题型校正·作答≥5次优先）</option>
-            <option value="self-asc" ${runtime.browse.sort === "self-asc" ? "selected" : ""}>👤 个人正确率从低到高</option>
+            <option value="rate-asc" ${runtime.browse.sort === "rate-asc" ? "selected" : ""}>全站易错榜（同题型校正·作答≥5次优先）</option>
+            <option value="doubt-desc" ${runtime.browse.sort === "doubt-desc" ? "selected" : ""}>答案存疑比例从高到低</option>
+            <option value="attempts-desc" ${runtime.browse.sort === "attempts-desc" ? "selected" : ""}>全站作答人次从高到低</option>
+            <option value="rate-desc" ${runtime.browse.sort === "rate-desc" ? "selected" : ""}>全站高正确率（同题型校正·作答≥5次优先）</option>
+            <option value="self-asc" ${runtime.browse.sort === "self-asc" ? "selected" : ""}>个人正确率从低到高</option>
           </select>
         </div>
       </div>
@@ -3833,7 +3831,7 @@
 
   function showShortcutsModal() {
     openModal(
-      "⌨️ 刷题键盘快捷键",
+      "快捷键说明",
       `
         <table class="kbd-table">
           <tr><td><kbd>A</kbd> - <kbd>E</kbd> 或 <kbd>1</kbd> - <kbd>5</kbd></td><td>选择单选/多选选项</td></tr>
@@ -4045,7 +4043,7 @@
     if (!btn || !txt) return;
     if (store.syncId) {
       btn.classList.add("synced");
-      const suffix = !store.syncToken ? " 🛡" : store.syncHasPin ? " 🔒" : "";
+      const suffix = !store.syncToken ? " · 待验证" : "";
       txt.textContent = `${store.syncId}${suffix}`;
       btn.title = !store.syncToken
         ? `同步码 ${store.syncId}（请点击完成一次人机验证以启用自动同步）`
@@ -4248,7 +4246,7 @@
       saveState();
       _suppressAutoSync = false;
       updateSyncBadge();
-      if (!silent) showToast(`☁️ 已上传到同步码 ${store.syncId}`);
+      if (!silent) showToast(`已上传到同步码 ${store.syncId}`);
       return res;
     } catch {
       if (!silent) showToast("网络异常，暂时无法连接云端同步服务");
@@ -4301,7 +4299,7 @@
       else if (runtime.view === "practice") renderPractice();
       else if (runtime.view === "wrong") renderWrongBook();
       else if (runtime.view === "browse") renderBrowse();
-      if (!silent) showToast(`☁️ 已${overwrite ? "覆盖" : "合并"}同步 ${res.syncId} 的云端进度 ✓`);
+      if (!silent) showToast(`已${overwrite ? "覆盖" : "合并"}同步 ${res.syncId} 的云端进度 ✓`);
       return res;
     } catch {
       if (!silent) showToast("网络异常，无法拉取云端进度");
@@ -4312,7 +4310,7 @@
   function openSyncModal() {
     if (!STATS_API_BASE) {
       openModal(
-        "☁️ 云端同步（4位字母同步码）",
+        "云端同步",
         `<div class="sync-section">
            <h4>当前为本地离线打开模式</h4>
            <p class="sync-hint">离线双击 HTML 无法直接联网同步。在线访问 <strong>https://mayuan.五舍没有阿姨聊天群.xyz/</strong> 即可使用 4 位英文字母同步码（支持人机验证与口令保护）在电脑与手机间实时同步进度；离线状态下请使用首页底部的「导出/导入 JSON」。</p>
@@ -4327,7 +4325,7 @@
       const needHumanVerify = !store.syncToken;
       const boundCaptchaState = { token: "" };
       openModal(
-        "☁️ 云端进度同步",
+        "云端同步",
         `
           <div class="sync-code-banner">
             <div>
@@ -4335,8 +4333,8 @@
               <div class="sync-code-big">${escHtml(spaced)}</div>
             </div>
             <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px;">
-              <span class="tag ${store.syncHasPin ? "tag-judge" : "tag-warning"}">${store.syncHasPin ? "🔒 已开启口令拦截" : "🔓 尚未设置口令"}</span>
-              <button class="btn btn-sm" id="syncCopyBtn">📋 复制同步码</button>
+              <span class="tag ${store.syncHasPin ? "tag-judge" : "tag-warning"}">${store.syncHasPin ? "已开启口令拦截" : "尚未设置口令"}</span>
+              <button class="btn btn-sm" id="syncCopyBtn">复制同步码</button>
             </div>
           </div>
 
@@ -4344,7 +4342,7 @@
             needHumanVerify
               ? `
                 <div class="sync-section" style="border-color:var(--primary);background:var(--primary-soft);">
-                  <h4>🛡 完成一次人机验证（启用 30 天免打扰自动同步）</h4>
+                  <h4>完成一次人机验证</h4>
                   <p class="sync-hint">为防止恶意脚本攻击数据库，本设备需先通过一次图形验证码校验；通过后 30 天内自动同步无需再输。</p>
                   <div class="captcha-box">
                     <img id="syncBoundCaptchaImg" class="captcha-img" alt="图形验证码" title="点击换一张" />
@@ -4366,14 +4364,14 @@
               <span style="font-size:12px;color:var(--text-muted);">上次同步：${escHtml(formatSyncTime(store.lastSyncedAt))}</span>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button class="btn btn-primary btn-sm" id="syncPushNowBtn">⬆ 立即上传本地进度</button>
-              <button class="btn btn-soft btn-sm" id="syncPullMergeBtn">⬇ 从云端拉取合并</button>
+              <button class="btn btn-primary btn-sm" id="syncPushNowBtn">立即上传本地进度</button>
+              <button class="btn btn-soft btn-sm" id="syncPullMergeBtn">从云端拉取合并</button>
               <button class="btn btn-sm btn-danger-outline" id="syncUnbindBtn">解绑 / 切换同步码</button>
             </div>
           </div>
 
           <div class="sync-section">
-            <h4>🔒 口令拦截保护（防他人误拉取或覆盖）</h4>
+            <h4>口令保护</h4>
             <p class="sync-hint">
               ${
                 store.syncHasPin
@@ -4539,7 +4537,7 @@
           saveState();
           _suppressAutoSync = false;
           updateSyncBadge();
-          showToast(res.hasPin ? "🔒 已开启口令拦截保护 ✓" : "🔓 已关闭口令保护");
+          showToast(res.hasPin ? "已开启口令拦截保护 ✓" : "已关闭口令保护");
           openSyncModal();
         } catch {
           errEl.textContent = "网络异常，请稍后再试";
@@ -4552,10 +4550,10 @@
     // Unbound state: Human CAPTCHA + Bind/Pull existing 4-letter ID OR Create new 4-letter ID
     const unboundCaptchaState = { token: "" };
     openModal(
-      "☁️ 云端同步（4位字母）",
+      "云端同步",
       `
         <div class="sync-section">
-          <h4>🛡 人机图形验证（防恶意刷库）</h4>
+          <h4>图形人机验证</h4>
           <p class="sync-hint">绑定或生成同步码前需输入下方 4 位图形字符（不区分大小写，点击图片可刷新）；验证通过后本设备 30 天内自动同步免验证。</p>
           <div class="captcha-box">
             <img id="syncCaptchaImg" class="captcha-img" alt="图形验证码" title="点击换一张" />
@@ -4566,28 +4564,28 @@
         </div>
 
         <div class="sync-section">
-          <h4>📥 已有 4 位同步码</h4>
+          <h4>已有 4 位同步码</h4>
           <p class="sync-hint">输入 4 位英文字母同步码即可跨设备同步进度；如已设口令需同时填写。</p>
           <div class="sync-input-row">
             <input type="text" class="sync-input code-box" id="syncPullIdInput" placeholder="4位字母如 ABCD" maxlength="4" autocomplete="off" />
             <input type="password" class="sync-input" id="syncPullPinInput" placeholder="口令（未设可留空）" maxlength="16" />
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn btn-primary btn-sm" id="syncBindMergeBtn">🔄 绑定并合并</button>
-            <button class="btn btn-sm" id="syncBindOverwriteBtn">⬇ 覆盖本地</button>
+            <button class="btn btn-primary btn-sm" id="syncBindMergeBtn">绑定并合并</button>
+            <button class="btn btn-sm" id="syncBindOverwriteBtn">覆盖本地</button>
           </div>
           <div class="sync-err hidden" id="syncPullErr"></div>
         </div>
 
         <div class="sync-section">
-          <h4>✨ 生成新 4 位同步码</h4>
+          <h4>生成新 4 位同步码</h4>
           <p class="sync-hint">留空自动随机生成，也可自定义 4 个字母；建议顺手设置 4–16 位口令拦截保护。</p>
           <div class="sync-input-row">
             <input type="text" class="sync-input code-box" id="syncCreateIdInput" placeholder="留空自动生成" maxlength="4" autocomplete="off" />
             <input type="password" class="sync-input" id="syncCreatePinInput" placeholder="口令（4-16位，可选）" maxlength="16" />
           </div>
           <div style="display:flex;">
-            <button class="btn btn-soft btn-sm" id="syncCreateBtn">☁️ 生成同步码并上传</button>
+            <button class="btn btn-soft btn-sm" id="syncCreateBtn">生成同步码并上传</button>
           </div>
           <div class="sync-err hidden" id="syncCreateErr"></div>
         </div>
@@ -4644,7 +4642,7 @@
         refreshUnboundCaptcha();
         return;
       }
-      showToast(`☁️ 已绑定 ${res.syncId} 并完成${overwrite ? "覆盖" : "合并"}同步 ✓`);
+      showToast(`已绑定 ${res.syncId} 并完成${overwrite ? "覆盖" : "合并"}同步 ✓`);
       openSyncModal();
     };
 
@@ -4697,7 +4695,7 @@
         _suppressAutoSync = false;
         updateSyncBadge();
         if (runtime.view === "home") renderHome();
-        showToast(`☁️ 已生成专属同步码 ${res.syncId} 并上传进度 ✓`);
+        showToast(`已生成专属同步码 ${res.syncId} 并上传进度 ✓`);
         openSyncModal();
       } catch {
         errEl.textContent = "网络异常，请稍后再试";
@@ -4713,7 +4711,7 @@
     updateNavBadges();
     updateSyncBadge();
     const subEl = document.getElementById("brandSub");
-    if (subEl) subEl.textContent = `校订整合版 · ${QUESTIONS.length}题`;
+    if (subEl) subEl.textContent = `2023版教材 · ${QUESTIONS.length}题`;
 
     const brandHomeBtn = document.getElementById("brandHomeBtn");
     brandHomeBtn.addEventListener("click", () => switchView("home"));
