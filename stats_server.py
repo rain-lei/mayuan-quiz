@@ -99,6 +99,7 @@ class StatsStore:
                     q_id TEXT PRIMARY KEY,
                     attempts INTEGER NOT NULL DEFAULT 0,
                     correct INTEGER NOT NULL DEFAULT 0,
+                    doubts INTEGER NOT NULL DEFAULT 0,
                     updated_at INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS option_stats (
@@ -115,6 +116,10 @@ class StatsStore:
                 );
                 """
             )
+            # Safe migration for existing databases lacking the doubts column
+            cols = {r[1] for r in self.conn.execute("PRAGMA table_info(question_stats)")}
+            if "doubts" not in cols:
+                self.conn.execute("ALTER TABLE question_stats ADD COLUMN doubts INTEGER NOT NULL DEFAULT 0")
             # Pre-reserve user's custom 4-letter sync IDs if not yet present
             now_ts = int(time.time())
             empty_payload = json.dumps({"records": {}, "wrongBook": {}, "favorites": {}, "notes": {}}, separators=(",", ":"))
@@ -217,22 +222,25 @@ class StatsStore:
 
     def _get_question_stat_unlocked(self, qid: str) -> dict:
         row = self.conn.execute(
-            "SELECT attempts, correct FROM question_stats WHERE q_id = ?", (qid,)
+            "SELECT attempts, correct, doubts FROM question_stats WHERE q_id = ?", (qid,)
         ).fetchone()
         if not row:
-            return {"a": 0, "c": 0, "o": {}}
+            return {"a": 0, "c": 0, "d": 0, "o": {}}
         opts = {}
         for k, cnt in self.conn.execute(
             "SELECT opt_key, count FROM option_stats WHERE q_id = ?", (qid,)
         ):
             opts[k] = cnt
-        return {"a": row[0], "c": row[1], "o": opts}
+        out = {"a": row[0], "c": row[1], "o": opts}
+        if row[2] > 0:
+            out["d"] = row[2]
+        return out
 
-    def _get_totals_unlocked(self) -> tuple[int, int]:
+    def _get_totals_unlocked(self) -> tuple[int, int, int]:
         row = self.conn.execute(
-            "SELECT COALESCE(SUM(attempts), 0), COALESCE(SUM(correct), 0) FROM question_stats"
+            "SELECT COALESCE(SUM(attempts), 0), COALESCE(SUM(correct), 0), COALESCE(SUM(doubts), 0) FROM question_stats"
         ).fetchone()
-        return (row[0], row[1]) if row else (0, 0)
+        return (row[0], row[1], row[2]) if row else (0, 0, 0)
 
     def record_single(self, item: dict) -> dict | None:
         parsed = self._sanitize_item(item)
@@ -245,8 +253,41 @@ class StatsStore:
             self.conn.commit()
             self._summary_cache = None
             stat = self._get_question_stat_unlocked(qid)
-            total_a, total_c = self._get_totals_unlocked()
-        return {"ok": True, "id": qid, "stat": stat, "totalAttempts": total_a, "totalCorrect": total_c}
+            total_a, total_c, total_d = self._get_totals_unlocked()
+        return {"ok": True, "id": qid, "stat": stat, "totalAttempts": total_a, "totalCorrect": total_c, "totalDoubts": total_d}
+
+    def record_doubt(self, qid, action: str = "add") -> dict | None:
+        if not isinstance(qid, str) or qid not in self.valid_questions:
+            return None
+        delta = -1 if str(action).lower() == "remove" else 1
+        now_ts = int(time.time())
+        with self.lock:
+            if delta > 0:
+                self.conn.execute(
+                    """
+                    INSERT INTO question_stats (q_id, attempts, correct, doubts, updated_at)
+                    VALUES (?, 0, 0, 1, ?)
+                    ON CONFLICT(q_id) DO UPDATE SET
+                        doubts = doubts + 1,
+                        updated_at = excluded.updated_at
+                    """,
+                    (qid, now_ts),
+                )
+            else:
+                self.conn.execute(
+                    """
+                    UPDATE question_stats
+                    SET doubts = CASE WHEN doubts > 0 THEN doubts - 1 ELSE 0 END,
+                        updated_at = ?
+                    WHERE q_id = ?
+                    """,
+                    (now_ts, qid),
+                )
+            self.conn.commit()
+            self._summary_cache = None
+            stat = self._get_question_stat_unlocked(qid)
+            total_a, total_c, total_d = self._get_totals_unlocked()
+        return {"ok": True, "id": qid, "stat": stat, "totalAttempts": total_a, "totalCorrect": total_c, "totalDoubts": total_d}
 
     def record_batch(self, items: list) -> dict:
         if not isinstance(items, list):
@@ -263,12 +304,13 @@ class StatsStore:
             if cleaned:
                 self.conn.commit()
                 self._summary_cache = None
-            total_a, total_c = self._get_totals_unlocked()
+            total_a, total_c, total_d = self._get_totals_unlocked()
         return {
             "ok": True,
             "updated": len(cleaned),
             "totalAttempts": total_a,
             "totalCorrect": total_c,
+            "totalDoubts": total_d,
         }
 
     def get_summary_bytes(self) -> bytes:
@@ -278,14 +320,19 @@ class StatsStore:
             questions: dict[str, dict] = {}
             total_a = 0
             total_c = 0
-            for qid, attempts, correct in self.conn.execute(
-                "SELECT q_id, attempts, correct FROM question_stats WHERE attempts > 0"
+            total_d = 0
+            for qid, attempts, correct, doubts in self.conn.execute(
+                "SELECT q_id, attempts, correct, doubts FROM question_stats WHERE attempts > 0 OR doubts > 0"
             ):
                 if qid not in self.valid_questions:
                     continue
-                questions[qid] = {"a": attempts, "c": correct, "o": {}}
+                entry = {"a": attempts, "c": correct, "o": {}}
+                if doubts > 0:
+                    entry["d"] = doubts
+                questions[qid] = entry
                 total_a += attempts
                 total_c += correct
+                total_d += doubts
             for qid, opt_key, cnt in self.conn.execute(
                 "SELECT q_id, opt_key, count FROM option_stats WHERE count > 0"
             ):
@@ -295,6 +342,7 @@ class StatsStore:
                 "ok": True,
                 "totalAttempts": total_a,
                 "totalCorrect": total_c,
+                "totalDoubts": total_d,
                 "activeQuestions": len(questions),
                 "questions": questions,
             }
@@ -548,6 +596,12 @@ def make_handler(store: StatsStore):
             elif path in ("/batch", "/api/stats/batch"):
                 res = store.record_batch(data.get("items"))
                 self._send_json(200 if res.get("ok") else 400, res)
+            elif path in ("/doubt", "/api/stats/doubt"):
+                res = store.record_doubt(data.get("id"), data.get("action", "add"))
+                if not res:
+                    self._send_json(400, {"ok": False, "error": "invalid question id"})
+                    return
+                self._send_json(200, res)
             elif path in ("/sync/create", "/api/stats/sync/create"):
                 code, res = store.sync_create(data.get("data"), data.get("customId"), data.get("pin"))
                 self._send_json(code, res)

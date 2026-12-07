@@ -39,6 +39,7 @@
       records: {}, // { [id]: { status: 'mastered'|'wrong'|'fuzzy', attempts: n, correctCount: n, lastAt: ts } }
       wrongBook: {}, // { [id]: { count: n, lastWrong: ts } }
       favorites: {}, // { [id]: ts }
+      doubts: {}, // { [id]: ts }
       notes: {}, // { [id]: string }
       daily: { date: todayStr(), count: 0 },
       settings: {
@@ -98,7 +99,7 @@
   // Prune any persisted IDs that were removed during deduplication
   function pruneStaleIds() {
     let changed = false;
-    for (const mapKey of ["records", "wrongBook", "favorites", "notes"]) {
+    for (const mapKey of ["records", "wrongBook", "favorites", "doubts", "notes"]) {
       for (const id of Object.keys(store[mapKey] || {})) {
         if (!QUESTION_MAP.has(id)) {
           delete store[mapKey][id];
@@ -256,8 +257,9 @@
     loaded: false,
     totalAttempts: 0,
     totalCorrect: 0,
+    totalDoubts: 0,
     activeQuestions: 0,
-    questions: {}, // { [id]: { a: attempts, c: correct, o: { [key]: count } } }
+    questions: {}, // { [id]: { a: attempts, c: correct, d?: doubts, o: { [key]: count } } }
     byBucket: {}, // { single|multiple4|multiple5|judge|short: { a, c } }
   };
 
@@ -324,6 +326,68 @@
     return st && st.a > 0 ? st : null;
   }
 
+  function getDoubtInfo(qId) {
+    const st = remoteStats.questions[qId];
+    const count = (st && st.d) || 0;
+    if (count <= 0) return null;
+    const attempts = (st && st.a) || 0;
+    const denom = Math.max(attempts, count);
+    const pct = Math.min(100, Math.round((count / denom) * 100));
+    return {
+      count,
+      attempts,
+      denom,
+      pct,
+      ratio: count / denom,
+      high: pct >= 20 && count >= 3,
+    };
+  }
+
+  function toggleDoubt(qId) {
+    if (!store.doubts) store.doubts = {};
+    const already = Boolean(store.doubts[qId]);
+    const action = already ? "remove" : "add";
+    if (already) {
+      delete store.doubts[qId];
+      showToast("已取消该题答案存疑标记");
+    } else {
+      store.doubts[qId] = Date.now();
+      showToast("🚩 已标记该题答案存疑");
+    }
+    saveState();
+
+    // Optimistic local update for instant live ratio feedback
+    if (remoteStats.available) {
+      const prev = remoteStats.questions[qId] || { a: 0, c: 0, d: 0, o: {} };
+      const nextD = Math.max(0, (prev.d || 0) + (action === "add" ? 1 : -1));
+      remoteStats.questions[qId] = { ...prev, d: nextD };
+      remoteStats.totalDoubts = Math.max(0, (remoteStats.totalDoubts || 0) + (action === "add" ? 1 : -1));
+    }
+
+    if (STATS_API_BASE) {
+      fetch(`${STATS_API_BASE}/doubt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: qId, action }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((res) => {
+          if (!res || !res.ok || !res.stat) return;
+          remoteStats.available = true;
+          remoteStats.questions[qId] = res.stat;
+          if (typeof res.totalDoubts === "number") remoteStats.totalDoubts = res.totalDoubts;
+          if (runtime.view === "practice" && runtime.practice.ids[runtime.practice.index] === qId) {
+            renderPractice();
+          } else if (runtime.view === "exam" && runtime.exam.phase === "result") {
+            renderExamResult();
+          } else if (runtime.view === "browse") {
+            renderBrowse();
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
   function getBayesianRate(q, st) {
     const pBase = getBucketPriorRate(getStatBucket(q));
     return (st.c + BAYES_PRIOR_M * pBase) / (st.a + BAYES_PRIOR_M);
@@ -379,6 +443,7 @@
       remoteStats.loaded = true;
       remoteStats.totalAttempts = data.totalAttempts || 0;
       remoteStats.totalCorrect = data.totalCorrect || 0;
+      remoteStats.totalDoubts = data.totalDoubts || 0;
       remoteStats.activeQuestions = data.activeQuestions || 0;
       remoteStats.questions = data.questions || {};
       rebuildRemoteBuckets();
@@ -481,6 +546,13 @@
     if (rec && rec.attempts > 0) {
       const selfPct = Math.round((rec.correctCount / rec.attempts) * 100);
       pills.push(`<span class="stat-pill rate-self">👤 个人命中 ${rec.correctCount}/${rec.attempts}（${selfPct}%）</span>`);
+    }
+
+    const di = remoteStats.available ? getDoubtInfo(q.id) : null;
+    if (di) {
+      pills.push(
+        `<span class="stat-pill ${di.high ? "rate-doubt-high" : "rate-doubt"}" title="已有 ${di.count} 人次标记本题答案存疑（作答 ${di.attempts} 次）">🚩 存疑比例 ${di.pct}%（${di.count}/${di.denom}）</span>`
+      );
     }
 
     return pills.length ? `<div class="q-stats-strip">${pills.join("")}</div>` : "";
@@ -1081,6 +1153,7 @@
                🌱 <strong>全站匿名统计已实时开启！</strong><br />
                每当你和其他同学在线作答，系统会自动汇总每道题的全站正确率与各选项分布，并在此生成「全站易错 Top 50」冲刺榜单。快去刷几道题点亮榜单吧！
              </div>`;
+        const doubtQCount = QUESTIONS.filter((q) => getDoubtInfo(q.id)).length;
         return `
           <div class="section-heading">
             <h2>全站在线正确率 · 高频易错榜</h2>
@@ -1100,6 +1173,11 @@
               <div class="community-actions">
                 <button class="btn btn-primary btn-sm" id="homeHardTop50Btn" ${hardest.length ? "" : "disabled"}>🔥 刷全站易错 Top ${Math.min(50, hardest.length || 50)}</button>
                 <button class="btn btn-soft btn-sm" id="homeHardBrowseBtn">📉 查看完整正确率排行</button>
+                ${
+                  doubtQCount > 0
+                    ? `<button class="btn btn-warning btn-sm" id="homeDoubtBrowseBtn">🚩 答案存疑榜 (${doubtQCount}题)</button>`
+                    : ""
+                }
                 <button class="btn btn-sm" id="homeRefreshStatsBtn">↻ 刷新数据</button>
               </div>
             </div>
@@ -1290,6 +1368,15 @@
     if (hardBrowseBtn) {
       hardBrowseBtn.addEventListener("click", () => {
         runtime.browse.sort = "rate-asc";
+        runtime.browse.limit = 40;
+        switchView("browse");
+      });
+    }
+    const doubtBrowseBtn = document.getElementById("homeDoubtBrowseBtn");
+    if (doubtBrowseBtn) {
+      doubtBrowseBtn.addEventListener("click", () => {
+        runtime.browse.status = "doubted";
+        runtime.browse.sort = "doubt-desc";
         runtime.browse.limit = 40;
         switchView("browse");
       });
@@ -1527,6 +1614,8 @@
       bodyHtml = `<div class="judge-grid">${judgeBtns}</div>`;
     } else if (q.section === "short") {
       const statsStripHtml = showAnswer ? buildQuestionStatsStripHtml(q, displayedOpts) : "";
+      const isDoubtShort = Boolean(store.doubts && store.doubts[qId]);
+      const diShort = remoteStats.available ? getDoubtInfo(qId) : null;
       bodyHtml = `
         <textarea class="short-scratch" id="shortScratchInput" placeholder="先在脑海中回忆核心要点，也可以在这里随手默写关键词（可选）...">${escHtml(pState.draft || "")}</textarea>
         ${
@@ -1536,8 +1625,13 @@
                  <button class="btn btn-primary" id="revealShortBtn">👁 显示参考答案</button>
                </div>`
             : `<div class="short-answer-box">
+                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+                   <div class="short-answer-label" style="margin:0;">参考答案</div>
+                   <button class="btn btn-sm doubt-btn ${isDoubtShort ? "active" : ""}" id="doubtQuestionBtn" title="觉得本题答案或解析有误？点击标记存疑">
+                     ${isDoubtShort ? "🚩 已存疑" : "🚩 答案存疑"}${diShort ? ` (${diShort.pct}%)` : ""}
+                   </button>
+                 </div>
                  ${statsStripHtml}
-                 <div class="short-answer-label">参考答案</div>
                  <div class="short-answer-text">${escHtml(q.answerText)}</div>
                  ${q.source ? `<div style="margin-top:10px;"><span class="source-line">📖 课本来源：${escHtml(q.source)}</span></div>` : ""}
                  ${q.explanation ? `<div class="feedback-explain" style="margin-top:4px;"><strong>💡 考点点拨：</strong>${escHtml(q.explanation)}</div>` : ""}
@@ -1567,15 +1661,22 @@
       }
       const displayExplain = remapExplanationLetters(q.explanation, displayedOpts);
       const statsStripHtml = buildQuestionStatsStripHtml(q, displayedOpts);
+      const isDoubtObj = Boolean(store.doubts && store.doubts[qId]);
+      const diObj = remoteStats.available ? getDoubtInfo(qId) : null;
       feedbackHtml = `
         <div class="${boxCls}">
           <div class="feedback-headline">
             ${headline}
-            ${
-              wrongEntry
-                ? `<button class="btn btn-sm" id="removeWrongInlineBtn" title="从错题本移出">移出错题本</button>`
-                : ""
-            }
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn btn-sm doubt-btn ${isDoubtObj ? "active" : ""}" id="doubtQuestionBtn" title="觉得本题答案或解析有误？点击标记存疑">
+                ${isDoubtObj ? "🚩 已存疑" : "🚩 答案存疑"}${diObj ? ` (${diObj.pct}%)` : ""}
+              </button>
+              ${
+                wrongEntry
+                  ? `<button class="btn btn-sm" id="removeWrongInlineBtn" title="从错题本移出">移出错题本</button>`
+                  : ""
+              }
+            </div>
           </div>
           ${statsStripHtml}
           ${q.source ? `<div><span class="source-line">📖 课本来源：${escHtml(q.source)}</span></div>` : ""}
@@ -1816,6 +1917,15 @@
     container.querySelectorAll("[data-self-rate]").forEach((btn) => {
       btn.addEventListener("click", () => handleShortRate(q, btn.dataset.selfRate));
     });
+
+    // Doubt toggle inline
+    const doubtBtn = document.getElementById("doubtQuestionBtn");
+    if (doubtBtn) {
+      doubtBtn.addEventListener("click", () => {
+        toggleDoubt(qId);
+        renderPractice();
+      });
+    }
 
     // Remove from wrong book inline
     const remWrongBtn = document.getElementById("removeWrongInlineBtn");
@@ -2889,8 +2999,16 @@
                       const isLow = st.a < MIN_RANK_ATTEMPTS;
                       return `<span class="tag ${isLow ? "tag-neutral" : "tag-" + getRateTone(pct, q)}" title="${isLow ? "作答不足 5 次，统计波动较大" : `实测答对 ${st.c}/${st.a} · 同题型均值 ${Math.round(getBucketPriorRate(getStatBucket(q)) * 100)}%`}">📊 全站 ${pct}% (${st.a}次${isLow ? "·样本少" : ""})</span>`;
                     })()}
+                    ${(() => {
+                      const di = remoteStats.available ? getDoubtInfo(q.id) : null;
+                      if (!di) return "";
+                      return `<span class="tag ${di.high ? "tag-doubt-high" : "tag-doubt"}" title="共 ${di.count} 人次标记本题答案存疑">🚩 存疑 ${di.pct}% (${di.count})</span>`;
+                    })()}
                   </div>
-                  <button class="btn btn-sm" data-res-star="${q.id}">${store.favorites[q.id] ? "★ 已收藏" : "☆ 收藏"}</button>
+                  <div style="display:flex;gap:6px;">
+                    <button class="btn btn-sm doubt-btn ${store.doubts && store.doubts[q.id] ? "active" : ""}" data-res-doubt="${q.id}">${store.doubts && store.doubts[q.id] ? "🚩 已存疑" : "🚩 存疑"}</button>
+                    <button class="btn btn-sm" data-res-star="${q.id}">${store.favorites[q.id] ? "★ 已收藏" : "☆ 收藏"}</button>
+                  </div>
                 </div>
                 <div class="browse-stem">${escHtml(q.stem)}</div>
                 ${
@@ -2942,6 +3060,12 @@
     document.getElementById("toggleOnlyWrongBtn").addEventListener("click", () => {
       ex.reviewOnlyWrong = !ex.reviewOnlyWrong;
       renderExamResult();
+    });
+    container.querySelectorAll("[data-res-doubt]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        toggleDoubt(btn.dataset.resDoubt);
+        renderExamResult();
+      });
     });
     container.querySelectorAll("[data-res-star]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2997,6 +3121,8 @@
       if (status === "fromReviewPdf" && !q.fromReviewPdf) return false;
       if (status === "corrected" && !q.corrected) return false;
       if (status === "review" && !q.needsReview) return false;
+      if (status === "doubted" && !getDoubtInfo(q.id)) return false;
+      if (status === "myDoubt" && !(store.doubts && store.doubts[q.id])) return false;
 
       if (tokens.length) {
         const hay = [
@@ -3034,6 +3160,16 @@
         const sa = getRemoteStat(a.id);
         const sb = getRemoteStat(b.id);
         return (sb ? sb.a : 0) - (sa ? sa.a : 0);
+      });
+    } else if (sortMode === "doubt-desc") {
+      filtered.sort((a, b) => {
+        const da = getDoubtInfo(a.id);
+        const db = getDoubtInfo(b.id);
+        if (!da && !db) return 0;
+        if (!da) return 1;
+        if (!db) return -1;
+        if (Math.abs(db.ratio - da.ratio) > 1e-9) return db.ratio - da.ratio;
+        return db.count - da.count;
       });
     } else if (sortMode === "self-asc") {
       filtered.sort((a, b) => {
@@ -3093,6 +3229,11 @@
                       const pct = Math.round((st.c / st.a) * 100);
                       const isLow = st.a < MIN_RANK_ATTEMPTS;
                       return `<span class="tag ${isLow ? "tag-neutral" : "tag-" + getRateTone(pct, q)}" title="${isLow ? "作答不足 5 次，统计波动较大" : `实测答对 ${st.c}/${st.a} · 同题型均值 ${Math.round(getBucketPriorRate(getStatBucket(q)) * 100)}%`}">📊 全站 ${pct}% (${st.a}次${isLow ? "·样本少" : ""})</span>`;
+                    })()}
+                    ${(() => {
+                      const di = remoteStats.available ? getDoubtInfo(q.id) : null;
+                      if (!di) return "";
+                      return `<span class="tag ${di.high ? "tag-doubt-high" : "tag-doubt"}" title="共 ${di.count} 人次标记本题答案存疑（作答 ${di.attempts} 次）">🚩 存疑 ${di.pct}% (${di.count})</span>`;
                     })()}
                     ${
                       store.records[q.id] && store.records[q.id].attempts > 0
@@ -3191,10 +3332,13 @@
             <option value="fromReviewPdf" ${runtime.browse.status === "fromReviewPdf" ? "selected" : ""}>📑 复习笔记新增题</option>
             <option value="corrected" ${runtime.browse.status === "corrected" ? "selected" : ""}>已校订修正</option>
             <option value="review" ${runtime.browse.status === "review" ? "selected" : ""}>原题待核对</option>
+            <option value="doubted" ${runtime.browse.status === "doubted" ? "selected" : ""}>🚩 有人标记答案存疑</option>
+            <option value="myDoubt" ${runtime.browse.status === "myDoubt" ? "selected" : ""}>🚩 我标记的存疑题</option>
           </select>
           <select class="filter-select" id="browseSortSelect">
             <option value="default" ${runtime.browse.sort === "default" ? "selected" : ""}>默认题号排序</option>
             <option value="rate-asc" ${runtime.browse.sort === "rate-asc" ? "selected" : ""}>📉 全站易错榜（同题型校正·作答≥5次优先）</option>
+            <option value="doubt-desc" ${runtime.browse.sort === "doubt-desc" ? "selected" : ""}>🚩 答案存疑比例从高到低</option>
             <option value="attempts-desc" ${runtime.browse.sort === "attempts-desc" ? "selected" : ""}>🔥 全站作答人次从高到低</option>
             <option value="rate-desc" ${runtime.browse.sort === "rate-desc" ? "selected" : ""}>📈 全站高正确率（同题型校正·作答≥5次优先）</option>
             <option value="self-asc" ${runtime.browse.sort === "self-asc" ? "selected" : ""}>👤 个人正确率从低到高</option>
@@ -3582,6 +3726,7 @@
       records: store.records || {},
       wrongBook: store.wrongBook || {},
       favorites: store.favorites || {},
+      doubts: store.doubts || {},
       notes: store.notes || {},
       daily: store.daily || { date: todayStr(), count: 0 },
       settings: store.settings || {},
@@ -3658,6 +3803,12 @@
         if (QUESTION_MAP.has(id)) mergedFav[id] = Math.max(mergedFav[id] || 0, ts || 0);
       }
       store.favorites = mergedFav;
+
+      const mergedDoubts = { ...(store.doubts || {}) };
+      for (const [id, ts] of Object.entries(remoteData.doubts || {})) {
+        if (QUESTION_MAP.has(id)) mergedDoubts[id] = Math.max(mergedDoubts[id] || 0, ts || 0);
+      }
+      store.doubts = mergedDoubts;
 
       const mergedNotes = { ...(store.notes || {}) };
       for (const [id, txt] of Object.entries(remoteData.notes || {})) {

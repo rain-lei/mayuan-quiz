@@ -1945,10 +1945,25 @@ kbd {
 .stat-pill.rate-low { background: var(--danger-soft); color: var(--danger); }
 .stat-pill.rate-trap { background: var(--orange-soft); color: var(--orange); }
 .stat-pill.rate-self { background: var(--info-soft); color: var(--info); }
+.stat-pill.rate-doubt { background: var(--warning-soft); color: var(--warning); }
+.stat-pill.rate-doubt-high { background: var(--danger-soft); color: var(--danger); }
 
 .tag-rate-high { background: var(--success-soft); color: var(--success); }
 .tag-rate-mid { background: var(--warning-soft); color: var(--warning); }
 .tag-rate-low { background: var(--danger-soft); color: var(--danger); }
+.tag-doubt { background: var(--warning-soft); color: var(--warning); }
+.tag-doubt-high { background: var(--danger-soft); color: var(--danger); }
+
+.doubt-btn {
+  color: var(--text-secondary);
+}
+
+.doubt-btn.active {
+  background: var(--warning-soft);
+  border-color: var(--warning-border);
+  color: var(--warning);
+  font-weight: 600;
+}
 
 .community-card {
   padding: 20px 24px;
