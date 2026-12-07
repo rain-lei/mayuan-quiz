@@ -46,6 +46,8 @@ KF2026_CREATE_MAX_PER_HOUR = 15
 KF2026_NEW_ACTOR_MAX_PER_HOUR = 4
 KF2026_QUOTA_LIMITS = {"single": 20, "multiple": 10, "judge": 10}
 KF2026_QUOTA_TOTAL = 40
+# 2026-12-08 08:10:00 Asia/Shanghai (UTC+8) = 1796688600
+KF2026_OPEN_AT = int(os.environ.get("KF2026_OPEN_AT", "1796688600"))
 VALID_CHAPTERS = {"", "导论", "第一章", "第二章", "第三章", "第四章", "第五章", "第六章", "第七章"}
 VALID_KF_CARD_TYPES = {"single", "multiple", "judge"}
 
@@ -948,19 +950,30 @@ class StatsStore:
             "totalItems": len(existing) + len(cards),
             "totalReports": total_reports,
             "limits": {**KF2026_QUOTA_LIMITS, "total": KF2026_QUOTA_TOTAL},
+            "openAt": KF2026_OPEN_AT,
+            "serverNow": int(time.time()),
+            "isOpen": int(time.time()) >= KF2026_OPEN_AT,
         }
 
     def get_kf2026_bytes(self, kf_token: str | None = None) -> bytes:
         actor_id = self._verify_kf_token(kf_token)
         with self.lock:
-            if not actor_id and self._kf2026_cache is not None:
-                return self._kf2026_cache
             payload = self._build_kf2026_dict_unlocked()
             if actor_id:
                 payload["myQuota"] = self._get_actor_quota_unlocked(actor_id)
-                return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-            self._kf2026_cache = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-            return self._kf2026_cache
+            return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+    def _check_kf2026_open(self) -> tuple[bool, dict | None]:
+        now_ts = int(time.time())
+        if now_ts < KF2026_OPEN_AT:
+            return False, {
+                "ok": False,
+                "lockedBeforeOpen": True,
+                "openAt": KF2026_OPEN_AT,
+                "serverNow": now_ts,
+                "error": "2026 开发区真题导入将于今日 08:10 开放，届时再来提交",
+            }
+        return True, None
 
     def _require_kf_human(self, kf_token, captcha_token, captcha_code, ip: str) -> tuple[bool, int, str, str, str]:
         existing_actor = self._verify_kf_token(kf_token)
@@ -976,6 +989,9 @@ class StatsStore:
         return True, 200, "", aid, next_tok
 
     def kf2026_import_existing(self, raw_ids, ip: str, kf_token=None, captcha_token=None, captcha_code=None) -> tuple[int, dict]:
+        is_open, lock_err = self._check_kf2026_open()
+        if not is_open:
+            return 403, lock_err
         ok_h, err_code, err_h, actor_id, next_token = self._require_kf_human(kf_token, captcha_token, captcha_code, ip)
         if not ok_h:
             return err_code, {"ok": False, "needCaptcha": err_code == 403, "error": err_h}
@@ -1056,6 +1072,9 @@ class StatsStore:
     def kf2026_create_card(
         self, title, stem, answer_text, explanation, chapter, q_type, ip: str, kf_token=None, captcha_token=None, captcha_code=None
     ) -> tuple[int, dict]:
+        is_open, lock_err = self._check_kf2026_open()
+        if not is_open:
+            return 403, lock_err
         ok_h, err_code, err_h, actor_id, next_token = self._require_kf_human(kf_token, captcha_token, captcha_code, ip)
         if not ok_h:
             return err_code, {"ok": False, "needCaptcha": err_code == 403, "error": err_h}
@@ -1185,6 +1204,9 @@ class StatsStore:
         }
 
     def kf2026_upvote(self, item_id, ip: str, kf_token=None, captcha_token=None, captcha_code=None) -> tuple[int, dict]:
+        is_open, lock_err = self._check_kf2026_open()
+        if not is_open:
+            return 403, lock_err
         ok_h, err_code, err_h, actor_id, next_token = self._require_kf_human(kf_token, captcha_token, captcha_code, ip)
         if not ok_h:
             return err_code, {"ok": False, "needCaptcha": err_code == 403, "error": err_h}
