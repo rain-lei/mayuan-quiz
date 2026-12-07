@@ -2,6 +2,7 @@
   "use strict";
 
   const STORAGE_KEY = "mayuan_quiz_state_v1";
+  const STATS_API_BASE = window.location.protocol === "file:" ? null : "./api/stats";
   const QUESTIONS = Array.isArray(window.QUESTION_BANK) ? window.QUESTION_BANK : [];
   const QUESTION_MAP = new Map(QUESTIONS.map((q) => [q.id, q]));
 
@@ -62,6 +63,8 @@
       syncPin: "", // local cached PIN for auto-sync on this device
       syncHasPin: false,
       syncToken: "", // 30-day HMAC device token issued after passing human CAPTCHA
+      kfToken: "", // 30-day HMAC actor token for 2026 开发区真题 imports & per-person exam quotas
+      localKf2026: { existing: {}, cards: [], myVotes: {} }, // offline fallback store
       autoSync: true,
       lastSyncedAt: 0,
     };
@@ -97,19 +100,19 @@
 
   const store = loadState();
 
-  // Prune any persisted IDs that were removed during deduplication
+  // Prune any persisted IDs that were removed during deduplication (preserve dynamic kf26-* cards)
   function pruneStaleIds() {
     let changed = false;
     for (const mapKey of ["records", "wrongBook", "favorites", "doubts", "notes"]) {
       for (const id of Object.keys(store[mapKey] || {})) {
-        if (!QUESTION_MAP.has(id)) {
+        if (!QUESTION_MAP.has(id) && !id.startsWith("kf26-")) {
           delete store[mapKey][id];
           changed = true;
         }
       }
     }
     if (store.lastSession && Array.isArray(store.lastSession.ids)) {
-      const valid = store.lastSession.ids.filter((id) => QUESTION_MAP.has(id));
+      const valid = store.lastSession.ids.filter((id) => QUESTION_MAP.has(id) || id.startsWith("kf26-"));
       if (valid.length !== store.lastSession.ids.length) {
         store.lastSession = valid.length
           ? { ...store.lastSession, ids: valid, index: Math.min(store.lastSession.index || 0, valid.length - 1) }
@@ -120,6 +123,177 @@
     if (changed) saveState();
   }
   pruneStaleIds();
+
+  // ================= 2026 KAIFAQU EXAM DATA & QUOTA =================
+  const KF2026_CACHE_KEY = "mayuan_kf2026_cache_v1";
+  const KF2026_LIMITS = { single: 20, multiple: 10, judge: 10, total: 40 };
+  const kf2026State = {
+    loaded: false,
+    existing: {}, // { [qId]: { freq, lastAt } }
+    cards: [],    // [{ id, cardTitle, stem, answerText, explanation, chapter, qType, freq, createdAt, lastAt }]
+    totalItems: 0,
+    totalReports: 0,
+    limits: { ...KF2026_LIMITS },
+    myQuota: { single: 0, multiple: 0, judge: 0, total: 0, myIds: [] },
+  };
+
+  function getQuestionQuotaSec(q) {
+    if (!q) return "single";
+    if (q.isKf2026 && q.kfQType) return q.kfQType;
+    if (q.section === "multiple" || q.multiSelect || q.multiInSingle) return "multiple";
+    if (q.section === "judge") return "judge";
+    return "single";
+  }
+
+  function getQuotaSecLabel(sec) {
+    return sec === "multiple" ? "多选题" : sec === "judge" ? "判断题" : "单选题";
+  }
+
+  function syncKf2026IntoBank() {
+    for (const k of Array.from(QUESTION_MAP.keys())) {
+      if (k.startsWith("kf26-")) QUESTION_MAP.delete(k);
+    }
+    kf2026State.cards.forEach((c, idx) => {
+      const qType = c.qType === "multiple" || c.qType === "judge" ? c.qType : "single";
+      const obj = {
+        id: c.id,
+        section: "short",
+        number: idx + 1,
+        cardTitle: c.cardTitle || c.stem.slice(0, 24),
+        stem: c.stem,
+        answerText: c.answerText,
+        explanation: c.explanation || "",
+        chapter: c.chapter || "",
+        source: `2026 开发区真题回忆（原题型：${getQuotaSecLabel(qType)}）`,
+        is2026: true,
+        isKf2026: true,
+        kfQType: qType,
+        kfFreq: c.freq || 1,
+      };
+      QUESTION_MAP.set(c.id, obj);
+    });
+  }
+
+  function applyKf2026Summary(summary, myQuota = null) {
+    if (!summary || typeof summary !== "object") return;
+    kf2026State.loaded = true;
+    kf2026State.existing = summary.existing && typeof summary.existing === "object" ? summary.existing : {};
+    kf2026State.cards = Array.isArray(summary.cards) ? summary.cards : [];
+    kf2026State.totalItems = Number(summary.totalItems) || Object.keys(kf2026State.existing).length + kf2026State.cards.length;
+    kf2026State.totalReports = Number(summary.totalReports) || 0;
+    if (summary.limits) kf2026State.limits = { ...KF2026_LIMITS, ...summary.limits };
+    const qObj = myQuota || summary.myQuota;
+    if (qObj && typeof qObj === "object") {
+      kf2026State.myQuota = {
+        single: Number(qObj.single) || 0,
+        multiple: Number(qObj.multiple) || 0,
+        judge: Number(qObj.judge) || 0,
+        total: Number(qObj.total) || 0,
+        myIds: Array.isArray(qObj.myIds) ? qObj.myIds : [],
+      };
+    }
+    syncKf2026IntoBank();
+    try {
+      localStorage.setItem(
+        KF2026_CACHE_KEY,
+        JSON.stringify({
+          existing: kf2026State.existing,
+          cards: kf2026State.cards,
+          totalItems: kf2026State.totalItems,
+          totalReports: kf2026State.totalReports,
+          myQuota: kf2026State.myQuota,
+        })
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  function loadLocalOfflineKf2026() {
+    const loc = store.localKf2026 && typeof store.localKf2026 === "object" ? store.localKf2026 : { existing: {}, cards: [], myVotes: {} };
+    const votes = loc.myVotes || {};
+    const used = { single: 0, multiple: 0, judge: 0 };
+    const myIds = Object.keys(votes);
+    for (const sec of Object.values(votes)) {
+      if (sec in used) used[sec] += 1;
+    }
+    const totalReports =
+      Object.values(loc.existing || {}).reduce((s, v) => s + (v.freq || 0), 0) +
+      (loc.cards || []).reduce((s, c) => s + (c.freq || 0), 0);
+    applyKf2026Summary(
+      {
+        existing: loc.existing || {},
+        cards: loc.cards || [],
+        totalItems: Object.keys(loc.existing || {}).length + (loc.cards || []).length,
+        totalReports,
+      },
+      { ...used, total: used.single + used.multiple + used.judge, myIds }
+    );
+  }
+
+  try {
+    const cachedRaw = localStorage.getItem(KF2026_CACHE_KEY);
+    if (cachedRaw) {
+      const parsed = JSON.parse(cachedRaw);
+      if (parsed && typeof parsed === "object") applyKf2026Summary(parsed, parsed.myQuota);
+    }
+  } catch {
+    // ignore
+  }
+  if (!STATS_API_BASE) {
+    loadLocalOfflineKf2026();
+  }
+
+  function getKf2026Freq(qId) {
+    if (!qId) return 0;
+    if (kf2026State.existing[qId]) return kf2026State.existing[qId].freq || 0;
+    const card = kf2026State.cards.find((c) => c.id === qId);
+    return card ? card.freq || 0 : 0;
+  }
+
+  function getKf2026Questions(enabledMap = null) {
+    const list = [];
+    for (const [qid, meta] of Object.entries(kf2026State.existing)) {
+      const q = QUESTION_MAP.get(qid);
+      if (!q) continue;
+      if (enabledMap && !isQuestionAllowedByMap(q, enabledMap)) continue;
+      list.push({ q, freq: meta.freq || 1, lastAt: meta.lastAt || 0 });
+    }
+    for (const c of kf2026State.cards) {
+      const q = QUESTION_MAP.get(c.id);
+      if (!q) continue;
+      if (enabledMap && !isQuestionAllowedByMap(q, enabledMap)) continue;
+      list.push({ q, freq: c.freq || 1, lastAt: c.lastAt || 0 });
+    }
+    list.sort((a, b) => b.freq - a.freq || b.lastAt - a.lastAt);
+    return list.map((x) => x.q);
+  }
+
+  function getAllSearchableQuestions() {
+    const dynamicCards = kf2026State.cards.map((c) => QUESTION_MAP.get(c.id)).filter(Boolean);
+    return dynamicCards.length ? [...QUESTIONS, ...dynamicCards] : QUESTIONS;
+  }
+
+  async function fetchKf2026(silent = true) {
+    if (!STATS_API_BASE) {
+      loadLocalOfflineKf2026();
+      return;
+    }
+    try {
+      const headers = {};
+      if (store.kfToken) headers["X-KF-Token"] = store.kfToken;
+      const resp = await fetch(`${STATS_API_BASE}/kf2026?_=${Date.now()}`, { cache: "no-store", headers });
+      if (!resp.ok) return;
+      const res = await resp.json();
+      if (res && res.ok) {
+        applyKf2026Summary(res, res.myQuota || null);
+        if (runtime.view === "home") renderHome();
+        else if (runtime.view === "browse") renderBrowse();
+      }
+    } catch {
+      if (!silent) showToast("暂时无法获取 2026 开发区真题数据");
+    }
+  }
 
   let _suppressAutoSync = false;
   let _autoSyncTimer = null;
@@ -255,7 +429,7 @@
   }
 
   // ================= ONLINE COMMUNITY STATS =================
-  const STATS_API_BASE = window.location.protocol === "file:" ? null : "./api/stats";
+  // STATS_API_BASE defined at top of IIFE
   const remoteStats = {
     available: false,
     loaded: false,
@@ -1125,6 +1299,53 @@
         <h2>真题与专题</h2>
         <span style="font-size:12.5px;color:var(--text-muted);">支持整套顺序练习或仅刷未掌握题目</span>
       </div>
+
+      ${(() => {
+        const kfQsAll = getKf2026Questions(null);
+        const kfQsFiltered = getKf2026Questions(enabledMap);
+        const kfLeft = kfQsFiltered.filter((q) => isUnmastered(q.id)).length;
+        const kfTop3 = kfQsAll.slice(0, 3);
+        const mq = kf2026State.myQuota;
+        const kfObjCount = Object.keys(kf2026State.existing).length;
+        const kfCardCount = kf2026State.cards.length;
+        const previewHtml = kfTop3.length
+          ? `<div class="kf-top-list">
+               ${kfTop3
+                 .map((kq) => {
+                   const freq = getKf2026Freq(kq.id);
+                   const secM = SECTION_META[kq.section];
+                   const dispLabel = kq.isKf2026 ? `${getQuotaSecLabel(kq.kfQType)}·卡片` : secM.label;
+                   return `<button class="kf-top-row" data-kf-jump="${kq.id}">
+                     <span class="kf-freq-badge">×${freq}</span>
+                     <span class="tag ${secM.tagClass}" style="flex-shrink:0;">${dispLabel}</span>
+                     <span class="kf-top-stem">${escHtml(kq.cardTitle || kq.stem)}</span>
+                   </button>`;
+                 })
+                 .join("")}
+             </div>`
+          : `<div class="kf-empty-hint">暂无已导入题目。考完后可点击「导入真题」，勾选已有题库或新建知识卡片，系统自动汇总考频。</div>`;
+        return `
+          <div class="card kf-featured-card">
+            <div class="kf-featured-left">
+              <div class="kf-featured-head">
+                <div class="kf-featured-title">2026 开发区真题</div>
+                <span class="topic-card-count">${kfQsAll.length} 题（客观题 ${kfObjCount} · 卡片 ${kfCardCount}）</span>
+              </div>
+              <div class="kf-featured-meta">
+                累计上报 <strong>${kf2026State.totalReports}</strong> 人次 · 默认按考频从高到低练习 · 每人限报单选 20 / 多选 10 / 判断 10（本机已报 ${mq.single}/${mq.multiple}/${mq.judge}）
+              </div>
+              <div class="topic-card-actions">
+                <button class="btn btn-primary btn-sm" id="kfStartPracticeBtn" ${kfQsFiltered.length ? "" : "disabled"}>按考频练习 (${kfQsFiltered.length})</button>
+                <button class="btn btn-soft btn-sm" id="kfUnmasteredBtn" ${kfLeft ? "" : "disabled"}>未掌握 (${kfLeft})</button>
+                <button class="btn btn-soft btn-sm" id="kfOpenImportBtn">+ 导入真题</button>
+                <button class="btn btn-sm" id="kfOpenRankBtn">考频排行</button>
+              </div>
+            </div>
+            <div class="kf-featured-right">${previewHtml}</div>
+          </div>
+        `;
+      })()}
+
       <div class="topic-grid">${topicCardsHtml}</div>
 
       ${(() => {
@@ -1311,6 +1532,52 @@
         }
         saveState();
         renderHome();
+      });
+    });
+
+    const kfStartBtn = document.getElementById("kfStartPracticeBtn");
+    if (kfStartBtn) {
+      kfStartBtn.addEventListener("click", () => {
+        const list = getKf2026Questions(enabledMap);
+        if (!list.length) {
+          showToast("当前筛选下暂无 2026 开发区真题，点击「导入真题」添加");
+          return;
+        }
+        startPractice(
+          list.map((q) => q.id),
+          { title: `2026 开发区真题（按考频）${filterSuffix}`, mode: "custom", reciteMode: false }
+        );
+      });
+    }
+    const kfUnmBtn = document.getElementById("kfUnmasteredBtn");
+    if (kfUnmBtn) {
+      kfUnmBtn.addEventListener("click", () => {
+        const list = getKf2026Questions(enabledMap).filter((q) => isUnmastered(q.id));
+        if (!list.length) {
+          showToast("2026 开发区真题已全部掌握");
+          return;
+        }
+        startPractice(
+          list.map((q) => q.id),
+          { title: `2026 开发区真题 · 未掌握${filterSuffix}`, mode: "custom", reciteMode: false }
+        );
+      });
+    }
+    const kfImportBtn = document.getElementById("kfOpenImportBtn");
+    if (kfImportBtn) kfImportBtn.addEventListener("click", () => openKf2026ImportModal("existing"));
+    const kfRankBtn = document.getElementById("kfOpenRankBtn");
+    if (kfRankBtn) kfRankBtn.addEventListener("click", () => openKf2026ImportModal("rank"));
+    container.querySelectorAll("[data-kf-jump]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const qid = btn.dataset.kfJump;
+        const allIds = getKf2026Questions(null).map((q) => q.id);
+        const startIdx = Math.max(0, allIds.indexOf(qid));
+        startPractice(allIds, {
+          title: "2026 开发区真题（按考频）",
+          mode: "custom",
+          startIndex: startIdx,
+          reciteMode: false,
+        });
       });
     });
 
@@ -1938,7 +2205,11 @@
               <span class="tag ${secMeta.tagClass}">${secMeta.label}</span>
               <span class="tag tag-neutral">#${q.number}</span>
               ${q.chapter ? `<span class="tag tag-neutral">${escHtml(q.chapter)}</span>` : ""}
-              ${q.is2026 ? `<span class="tag tag-2026">${q.reconstructed ? "2026真题还原" : "2026真题"}</span>` : ""}
+              ${(() => {
+                const kFreq = getKf2026Freq(q.id);
+                return kFreq > 0 ? `<span class="tag tag-kf">开发区考频 ×${kFreq}</span>` : "";
+              })()}
+              ${q.is2026 && !q.isKf2026 ? `<span class="tag tag-2026">${q.reconstructed ? "2026真题还原" : "2026真题"}</span>` : ""}
               ${q.is2025 ? `<span class="tag tag-2025">2025真题</span>` : ""}
               ${q.inReviewPdf ? `<span class="tag tag-rpdf">${q.fromReviewPdf ? "复习笔记新增" : "笔记重点"}</span>` : ""}
               ${q.corrected ? `<span class="tag tag-judge" title="已对照2023年版教材修正或补全">✓ 已校订</span>` : ""}
@@ -3420,7 +3691,7 @@
       .split(/\s+/)
       .filter(Boolean);
 
-    const filtered = QUESTIONS.filter((q) => {
+    const filtered = getAllSearchableQuestions().filter((q) => {
       if (section === "no-multiple") {
         if (q.section === "multiple" || q.multiInSingle) return false;
       } else if (section === "single-judge") {
@@ -3437,6 +3708,7 @@
       if (status === "wrong" && !store.wrongBook[q.id]) return false;
       if (status === "favorite" && !store.favorites[q.id]) return false;
       if (status === "note" && !store.notes[q.id]) return false;
+      if (status === "kf2026" && getKf2026Freq(q.id) <= 0) return false;
       if (status === "is2026" && !q.is2026) return false;
       if (status === "is2025" && !q.is2025) return false;
       if (status === "both2526" && !(q.is2025 && q.is2026)) return false;
@@ -3487,6 +3759,8 @@
         const sb = getRemoteStat(b.id);
         return (sb ? sb.a : 0) - (sa ? sa.a : 0);
       });
+    } else if (sortMode === "kf-freq-desc") {
+      filtered.sort((a, b) => getKf2026Freq(b.id) - getKf2026Freq(a.id));
     } else if (sortMode === "doubt-desc") {
       filtered.sort((a, b) => {
         const da = getDoubtInfo(a.id);
@@ -3542,7 +3816,11 @@
                   <div class="question-tags">
                     <span class="tag ${meta.tagClass}">${meta.label} #${q.number}</span>
                     ${q.chapter ? `<span class="tag tag-neutral">${escHtml(q.chapter)}</span>` : ""}
-                    ${q.is2026 ? `<span class="tag tag-2026">${q.reconstructed ? "2026真题还原" : "2026真题"}</span>` : ""}
+                    ${(() => {
+                      const kFreq = getKf2026Freq(q.id);
+                      return kFreq > 0 ? `<span class="tag tag-kf">开发区考频 ×${kFreq}</span>` : "";
+                    })()}
+                    ${q.is2026 && !q.isKf2026 ? `<span class="tag tag-2026">${q.reconstructed ? "2026真题还原" : "2026真题"}</span>` : ""}
                     ${q.is2025 ? `<span class="tag tag-2025">2025真题</span>` : ""}
                     ${q.inReviewPdf ? `<span class="tag tag-rpdf">${q.fromReviewPdf ? "复习笔记新增" : "笔记重点"}</span>` : ""}
                     ${q.corrected ? `<span class="tag tag-judge">✓ 已校订</span>` : ""}
@@ -3656,6 +3934,7 @@
             <option value="wrong" ${runtime.browse.status === "wrong" ? "selected" : ""}>错题本中</option>
             <option value="favorite" ${runtime.browse.status === "favorite" ? "selected" : ""}>已收藏</option>
             <option value="note" ${runtime.browse.status === "note" ? "selected" : ""}>有个人笔记</option>
+            <option value="kf2026" ${runtime.browse.status === "kf2026" ? "selected" : ""}>2026 开发区真题</option>
             <option value="is2026" ${runtime.browse.status === "is2026" ? "selected" : ""}>2026真题（全部）</option>
             <option value="is2025" ${runtime.browse.status === "is2025" ? "selected" : ""}>2025共享真题（全部）</option>
             <option value="both2526" ${runtime.browse.status === "both2526" ? "selected" : ""}>2025+2026两年重合高频</option>
@@ -3670,6 +3949,7 @@
           <select class="filter-select" id="browseSortSelect">
             <option value="default" ${runtime.browse.sort === "default" ? "selected" : ""}>默认题号排序</option>
             <option value="rate-asc" ${runtime.browse.sort === "rate-asc" ? "selected" : ""}>全站易错榜（同题型校正·作答≥5次优先）</option>
+            <option value="kf-freq-desc" ${runtime.browse.sort === "kf-freq-desc" ? "selected" : ""}>2026 开发区考频从高到低</option>
             <option value="doubt-desc" ${runtime.browse.sort === "doubt-desc" ? "selected" : ""}>答案存疑比例从高到低</option>
             <option value="attempts-desc" ${runtime.browse.sort === "attempts-desc" ? "selected" : ""}>全站作答人次从高到低</option>
             <option value="rate-desc" ${runtime.browse.sort === "rate-desc" ? "selected" : ""}>全站高正确率（同题型校正·作答≥5次优先）</option>
@@ -4077,6 +4357,8 @@
       syncPin: store.syncPin,
       syncHasPin: store.syncHasPin,
       syncToken: store.syncToken,
+      kfToken: store.kfToken,
+      localKf2026: store.localKf2026,
       autoSync: store.autoSync,
       lastSyncedAt: store.lastSyncedAt,
     };
@@ -4705,6 +4987,771 @@
     });
   }
 
+  // ================= 2026 KAIFAQU IMPORT MODAL =================
+  function openKf2026ImportModal(initialTab = "existing") {
+    const state = {
+      tab: initialTab, // existing | card | rank
+      query: "",
+      secFilter: "all",
+      rankFilter: "all",
+      selectedIds: new Set(),
+      cardType: "single",
+      cardChapter: "",
+      cardTitle: "",
+      cardStem: "",
+      cardAnswer: "",
+      cardExplain: "",
+      captcha: { token: "" },
+    };
+
+    const getRemQuota = () => {
+      const mq = kf2026State.myQuota;
+      const lim = kf2026State.limits;
+      return {
+        single: Math.max(0, lim.single - mq.single),
+        multiple: Math.max(0, lim.multiple - mq.multiple),
+        judge: Math.max(0, lim.judge - mq.judge),
+        total: Math.max(0, lim.total - mq.total),
+      };
+    };
+
+    const countSelectedBySec = () => {
+      const c = { single: 0, multiple: 0, judge: 0 };
+      for (const id of state.selectedIds) {
+        const q = QUESTION_MAP.get(id);
+        if (q) c[getQuestionQuotaSec(q)] += 1;
+      }
+      return c;
+    };
+
+    const renderModalContent = () => {
+      const mq = kf2026State.myQuota;
+      const lim = kf2026State.limits;
+      const rem = getRemQuota();
+      const myVotedSet = new Set(mq.myIds || []);
+      const needCap = Boolean(STATS_API_BASE && !store.kfToken);
+
+      const quotaBarHtml = `
+        <div class="kf-quota-bar">
+          <div class="kf-quota-title">本机已上报额度（上限不超过单场考题数）</div>
+          <div class="kf-quota-pills">
+            <span class="kf-qpill ${rem.single === 0 ? "full" : ""}">单选 ${mq.single}/${lim.single}</span>
+            <span class="kf-qpill ${rem.multiple === 0 ? "full" : ""}">多选 ${mq.multiple}/${lim.multiple}</span>
+            <span class="kf-qpill ${rem.judge === 0 ? "full" : ""}">判断 ${mq.judge}/${lim.judge}</span>
+            <span class="kf-qpill">合计 ${mq.total}/${lim.total}</span>
+          </div>
+        </div>
+      `;
+
+      const captchaBarHtml = needCap
+        ? `
+          <div class="sync-section kf-captcha-wrap">
+            <div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:6px;">首次导入需完成一次图形人机验证（通过后 30 天内免输）</div>
+            <div class="captcha-box">
+              <img id="kfCaptchaImg" class="captcha-img" alt="图形验证码" title="点击刷新" />
+              <button type="button" class="btn btn-sm captcha-refresh-btn" id="kfCaptchaRefresh" title="换一张">↻</button>
+              <input type="text" class="sync-input code-box" id="kfCaptchaInput" placeholder="4位验证码" maxlength="4" autocomplete="off" />
+            </div>
+            <div class="sync-err hidden" id="kfCaptchaErr"></div>
+          </div>
+        `
+        : "";
+
+      const tabsHtml = `
+        <div class="kf-tabs">
+          <button type="button" class="kf-tab ${state.tab === "existing" ? "active" : ""}" data-kf-tab="existing">1. 选择已有真题</button>
+          <button type="button" class="kf-tab ${state.tab === "card" ? "active" : ""}" data-kf-tab="card">2. 新增知识卡片</button>
+          <button type="button" class="kf-tab ${state.tab === "rank" ? "active" : ""}" data-kf-tab="rank">考频排行 (${kf2026State.totalItems})</button>
+        </div>
+      `;
+
+      let tabBodyHtml = "";
+
+      if (state.tab === "existing") {
+        const tokens = state.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const matches = QUESTIONS.filter((q) => {
+          const qsec = getQuestionQuotaSec(q);
+          if (state.secFilter !== "all" && qsec !== state.secFilter) return false;
+          if (tokens.length) {
+            const hay = [
+              q.stem,
+              q.cardTitle || "",
+              q.options ? q.options.map((o) => o.text).join(" ") : "",
+              q.chapter || "",
+              `#${q.number}`,
+            ]
+              .join(" ")
+              .toLowerCase();
+            return tokens.every((t) => hay.includes(t));
+          }
+          return true;
+        });
+        const shown = matches.slice(0, 35);
+        const selCounts = countSelectedBySec();
+
+        const listRowsHtml = shown.length
+          ? shown
+              .map((q) => {
+                const qsec = getQuestionQuotaSec(q);
+                const already = myVotedSet.has(q.id);
+                const checked = state.selectedIds.has(q.id);
+                const freq = getKf2026Freq(q.id);
+                const secM = SECTION_META[q.section];
+                return `
+                  <label class="kf-pick-row ${checked ? "selected" : ""} ${already ? "disabled" : ""}">
+                    <input type="checkbox" data-kf-pick="${q.id}" ${checked ? "checked" : ""} ${already ? "disabled" : ""} />
+                    <div class="kf-pick-main">
+                      <div class="kf-pick-tags">
+                        <span class="tag ${secM.tagClass}">${getQuotaSecLabel(qsec)}</span>
+                        <span class="tag tag-neutral">#${q.number}</span>
+                        ${q.chapter ? `<span class="tag tag-neutral">${escHtml(q.chapter)}</span>` : ""}
+                        ${freq > 0 ? `<span class="tag tag-kf">考频 ×${freq}</span>` : ""}
+                        ${already ? `<span class="tag tag-judge">已上报</span>` : ""}
+                      </div>
+                      <div class="kf-pick-stem">${escHtml(q.stem)}</div>
+                    </div>
+                  </label>
+                `;
+              })
+              .join("")
+          : `<div class="kf-empty-hint" style="padding:18px;text-align:center;">未搜到匹配题目。若该题不在现有题库中，可切换到「2. 新增知识卡片」直接录入。</div>`;
+
+        tabBodyHtml = `
+          <div class="kf-search-row">
+            <input type="search" class="sync-input" id="kfExistSearch" placeholder="搜索题干、选项或章节关键词（如 剩余价值、辩证法）..." value="${escHtml(state.query)}" />
+            <select class="filter-select" id="kfExistSec" style="max-width:116px;">
+              <option value="all" ${state.secFilter === "all" ? "selected" : ""}>全部题型</option>
+              <option value="single" ${state.secFilter === "single" ? "selected" : ""}>单选题</option>
+              <option value="multiple" ${state.secFilter === "multiple" ? "selected" : ""}>多选题</option>
+              <option value="judge" ${state.secFilter === "judge" ? "selected" : ""}>判断题</option>
+            </select>
+          </div>
+          <div class="kf-pick-meta">匹配 ${matches.length} 题${matches.length > 35 ? "（仅展示前 35 条，请输入关键词缩小范围）" : ""} · 当前已勾选：单选 ${selCounts.single} / 多选 ${selCounts.multiple} / 判断 ${selCounts.judge}</div>
+          <div class="kf-pick-list" id="kfPickList">${listRowsHtml}</div>
+          <div class="sync-err hidden" id="kfExistErr"></div>
+          <div class="kf-submit-bar">
+            <button type="button" class="btn btn-sm" id="kfClearSelBtn" ${state.selectedIds.size ? "" : "disabled"}>清空勾选</button>
+            <button type="button" class="btn btn-primary btn-sm" id="kfImportExistBtn" ${state.selectedIds.size ? "" : "disabled"}>确认导入选中 (${state.selectedIds.size})</button>
+          </div>
+        `;
+      } else if (state.tab === "card") {
+        const findSimilarKfQuestions = (rawStem) => {
+          const clean = (rawStem || "").replace(/[\s，。？！、；：“”‘’（）()\[\]【】,.?!:;]+/g, "").toLowerCase();
+          if (clean.length < 4) return [];
+          const grams = new Set();
+          for (let i = 0; i <= clean.length - 3; i++) grams.add(clean.slice(i, i + 3));
+          const scored = [];
+          for (const q of getAllSearchableQuestions()) {
+            const hay = ((q.stem || "") + (q.cardTitle || "")).replace(/[\s，。？！、；：“”‘’（）()\[\]【】,.?!:;]+/g, "").toLowerCase();
+            if (!hay) continue;
+            if (hay.includes(clean.slice(0, Math.min(10, clean.length)))) {
+              scored.push({ q, score: 100 });
+              continue;
+            }
+            let hit = 0;
+            for (const g of grams) {
+              if (hay.includes(g)) hit += 1;
+            }
+            if (hit >= Math.min(2, grams.size) && hit / grams.size >= 0.4) {
+              scored.push({ q, score: hit });
+            }
+          }
+          scored.sort((a, b) => b.score - a.score);
+          return scored.slice(0, 3).map((x) => x.q);
+        };
+
+        const stemTrim = state.cardStem.trim();
+        let simHtml = "";
+        if (stemTrim.length >= 4) {
+          const sims = findSimilarKfQuestions(stemTrim);
+          if (sims.length) {
+            simHtml = `
+              <div class="kf-sim-box">
+                <div style="font-size:12px;color:var(--text-secondary);margin-bottom:5px;">题库中已有相似题目，可直接点右侧 +1 累加考频（避免重复建卡）：</div>
+                ${sims
+                  .map(
+                    (sq) => `
+                    <div class="kf-sim-row">
+                      <span class="kf-sim-stem">${escHtml(sq.stem)}</span>
+                      <button type="button" class="btn btn-sm" data-kf-quick-up="${sq.id}" ${myVotedSet.has(sq.id) ? "disabled" : ""}>${myVotedSet.has(sq.id) ? "已报" : "+1 考到"}</button>
+                    </div>`
+                  )
+                  .join("")}
+              </div>
+            `;
+          }
+        }
+
+        tabBodyHtml = `
+          <div class="kf-card-form">
+            <div class="kf-form-row">
+              <div class="kf-form-field">
+                <label>原考题题型（计入对应限额）</label>
+                <div class="kf-type-seg">
+                  ${[
+                    ["single", `单选 (剩${rem.single})`],
+                    ["multiple", `多选 (剩${rem.multiple})`],
+                    ["judge", `判断 (剩${rem.judge})`],
+                  ]
+                    .map(
+                      ([k, lbl]) =>
+                        `<button type="button" class="kf-seg-btn ${state.cardType === k ? "active" : ""}" data-kf-ctype="${k}" ${rem[k] === 0 ? "disabled" : ""}>${lbl}</button>`
+                    )
+                    .join("")}
+                </div>
+              </div>
+              <div class="kf-form-field" style="max-width:150px;">
+                <label for="kfCardChapter">所属章节</label>
+                <select class="filter-select" id="kfCardChapter" style="width:100%;">
+                  <option value="">未分类</option>
+                  ${CHAPTERS.map((c) => `<option value="${c.key}" ${state.cardChapter === c.key ? "selected" : ""}>${c.title}</option>`).join("")}
+                </select>
+              </div>
+            </div>
+            <div class="kf-form-field">
+              <label for="kfCardTitle">考点标题（选填，留空自动截取题干）</label>
+              <input type="text" class="sync-input" id="kfCardTitle" maxlength="80" placeholder="例如：实践是检验真理的唯一标准" value="${escHtml(state.cardTitle)}" />
+            </div>
+            <div class="kf-form-field">
+              <label for="kfCardStem">题目回忆 / 考点提问（必填，4–400字）</label>
+              <textarea class="kf-textarea" id="kfCardStem" rows="2" maxlength="400" placeholder="输入考到的题干关键词或核心问题...">${escHtml(state.cardStem)}</textarea>
+            </div>
+            <div id="kfSimWrap">${simHtml}</div>
+            <div class="kf-form-field">
+              <label for="kfCardAns">核心结论 / 正确答案（必填，2–800字）</label>
+              <textarea class="kf-textarea" id="kfCardAns" rows="2" maxlength="800" placeholder="输入正确选项或核心结论要点...">${escHtml(state.cardAnswer)}</textarea>
+            </div>
+            <div class="kf-form-field">
+              <label for="kfCardExp">补充解析或干扰项记忆（选填）</label>
+              <textarea class="kf-textarea" id="kfCardExp" rows="2" maxlength="800" placeholder="可记录易混干扰项、教材出处或记忆口诀...">${escHtml(state.cardExplain)}</textarea>
+            </div>
+            <div class="sync-err hidden" id="kfCardErr"></div>
+            <div class="kf-submit-bar">
+              <span style="font-size:12px;color:var(--text-muted);">提交后自动加入「2026 开发区真题」专题</span>
+              <button type="button" class="btn btn-primary btn-sm" id="kfCreateCardBtn">保存知识卡片</button>
+            </div>
+          </div>
+        `;
+      } else {
+        const allKf = getKf2026Questions(null).filter((q) => {
+          if (state.rankFilter === "all") return true;
+          if (state.rankFilter === "card") return Boolean(q.isKf2026);
+          return getQuestionQuotaSec(q) === state.rankFilter;
+        });
+        const rankRows = allKf.length
+          ? allKf
+              .map((q) => {
+                const freq = getKf2026Freq(q.id);
+                const qsec = getQuestionQuotaSec(q);
+                const already = myVotedSet.has(q.id);
+                const secM = SECTION_META[q.section];
+                const badgeText = q.isKf2026 ? `${getQuotaSecLabel(qsec)}·卡片` : getQuotaSecLabel(qsec);
+                return `
+                  <div class="kf-rank-row">
+                    <span class="kf-freq-badge">×${freq}</span>
+                    <div class="kf-rank-main">
+                      <div class="kf-pick-tags">
+                        <span class="tag ${secM.tagClass}">${badgeText}</span>
+                        ${q.chapter ? `<span class="tag tag-neutral">${escHtml(q.chapter)}</span>` : ""}
+                      </div>
+                      <div class="kf-pick-stem">${escHtml(q.cardTitle ? `${q.cardTitle} — ${q.stem}` : q.stem)}</div>
+                    </div>
+                    <button type="button" class="btn btn-sm ${already ? "" : "btn-soft"}" data-kf-up="${q.id}" ${already ? "disabled" : ""}>
+                      ${already ? "已报" : "+1 考到"}
+                    </button>
+                  </div>
+                `;
+              })
+              .join("")
+          : `<div class="kf-empty-hint" style="padding:20px;text-align:center;">暂无已导入记录，可切换到前两个标签页导入。</div>`;
+
+        tabBodyHtml = `
+          <div class="kf-rank-filters">
+            ${[
+              ["all", "全部"],
+              ["single", "单选"],
+              ["multiple", "多选"],
+              ["judge", "判断"],
+              ["card", "仅知识卡片"],
+            ]
+              .map(
+                ([k, lbl]) =>
+                  `<button type="button" class="type-chip ${state.rankFilter === k ? "active" : ""}" data-kf-rfilter="${k}">${lbl}</button>`
+              )
+              .join("")}
+          </div>
+          <div class="kf-pick-list">${rankRows}</div>
+          <div class="sync-err hidden" id="kfRankErr"></div>
+          <div class="kf-submit-bar">
+            <span style="font-size:12px;color:var(--text-muted);">共 ${allKf.length} 题 · 累计上报 ${kf2026State.totalReports} 次</span>
+            <button type="button" class="btn btn-primary btn-sm" id="kfRankPracticeBtn" ${allKf.length ? "" : "disabled"}>按考频练习 (${allKf.length})</button>
+          </div>
+        `;
+      }
+
+      openModal("2026 开发区真题导入", `${quotaBarHtml}${captchaBarHtml}${tabsHtml}${tabBodyHtml}`, [{ text: "关闭" }]);
+
+      const refreshKfCaptcha = () => {
+        if (!needCap) return;
+        loadSyncCaptcha("kfCaptchaImg", "kfCaptchaInput", state.captcha, document.getElementById("kfCaptchaErr"));
+      };
+      if (needCap) {
+        refreshKfCaptcha();
+        const img = document.getElementById("kfCaptchaImg");
+        const ref = document.getElementById("kfCaptchaRefresh");
+        if (img) img.addEventListener("click", refreshKfCaptcha);
+        if (ref) ref.addEventListener("click", refreshKfCaptcha);
+      }
+
+      const readKfCaptcha = () => {
+        if (!needCap) return { ok: true, token: "", code: "" };
+        const errEl = document.getElementById("kfCaptchaErr");
+        const inp = document.getElementById("kfCaptchaInput");
+        const code = ((inp && inp.value) || "").trim().toUpperCase();
+        if (errEl) errEl.classList.add("hidden");
+        if (!state.captcha.token || code.length !== 4) {
+          if (errEl) {
+            errEl.textContent = "请先输入上方 4 位图形人机验证码";
+            errEl.classList.remove("hidden");
+          }
+          if (inp) inp.focus();
+          return { ok: false, token: "", code: "" };
+        }
+        return { ok: true, token: state.captcha.token, code };
+      };
+
+      const body = document.getElementById("modalBody");
+      body.querySelectorAll("[data-kf-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.tab = btn.dataset.kfTab;
+          renderModalContent();
+        });
+      });
+
+      const handleUpvoteItem = async (itemId, errEl) => {
+        if (errEl) errEl.classList.add("hidden");
+        if (!STATS_API_BASE) {
+          const loc = store.localKf2026 || { existing: {}, cards: [], myVotes: {} };
+          if (loc.myVotes[itemId]) {
+            showToast("你已上报过该题");
+            return;
+          }
+          const q = QUESTION_MAP.get(itemId);
+          const qsec = getQuestionQuotaSec(q);
+          const curRem = getRemQuota();
+          if (curRem[qsec] <= 0) {
+            if (errEl) {
+              errEl.textContent = `每人${getQuotaSecLabel(qsec)}最多上报 ${KF2026_LIMITS[qsec]} 题（已满）`;
+              errEl.classList.remove("hidden");
+            }
+            return;
+          }
+          loc.myVotes[itemId] = qsec;
+          if (q && q.isKf2026) {
+            const c = (loc.cards || []).find((x) => x.id === itemId);
+            if (c) {
+              c.freq = (c.freq || 1) + 1;
+              c.lastAt = Math.floor(Date.now() / 1000);
+            }
+          } else {
+            loc.existing[itemId] = {
+              freq: ((loc.existing[itemId] && loc.existing[itemId].freq) || 0) + 1,
+              lastAt: Math.floor(Date.now() / 1000),
+            };
+          }
+          store.localKf2026 = loc;
+          saveState();
+          loadLocalOfflineKf2026();
+          if (runtime.view === "home") renderHome();
+          showToast("已累加考频 +1");
+          renderModalContent();
+          return;
+        }
+        const cap = readKfCaptcha();
+        if (!cap.ok) return;
+        try {
+          const resp = await fetch(`${STATS_API_BASE}/kf2026/upvote`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              id: itemId,
+              kfToken: store.kfToken || "",
+              captchaToken: cap.token,
+              captchaCode: cap.code,
+            }),
+          });
+          const res = await resp.json();
+          if (res.kfToken) {
+            store.kfToken = res.kfToken;
+            saveState();
+          }
+          if (!resp.ok || !res.ok) {
+            if (res.needCaptcha) {
+              store.kfToken = "";
+              saveState();
+              if (!needCap) {
+                renderModalContent();
+                return;
+              }
+              refreshKfCaptcha();
+            }
+            if (errEl) {
+              errEl.textContent = res.error || "操作失败";
+              errEl.classList.remove("hidden");
+            }
+            return;
+          }
+          if (res.summary) applyKf2026Summary(res.summary, res.myQuota);
+          if (runtime.view === "home") renderHome();
+          showToast(res.incremented ? "已累加考频 +1" : "你已上报过该题");
+          renderModalContent();
+        } catch {
+          if (errEl) {
+            errEl.textContent = "网络异常，请稍后再试";
+            errEl.classList.remove("hidden");
+          }
+        }
+      };
+
+      if (state.tab === "existing") {
+        const searchEl = document.getElementById("kfExistSearch");
+        if (searchEl) {
+          searchEl.addEventListener("input", () => {
+            const pos = searchEl.selectionStart;
+            state.query = searchEl.value;
+            renderModalContent();
+            const nextInput = document.getElementById("kfExistSearch");
+            if (nextInput) {
+              nextInput.focus();
+              if (typeof pos === "number") nextInput.setSelectionRange(pos, pos);
+            }
+          });
+        }
+        const secEl = document.getElementById("kfExistSec");
+        if (secEl) {
+          secEl.addEventListener("change", () => {
+            state.secFilter = secEl.value;
+            renderModalContent();
+          });
+        }
+        body.querySelectorAll("[data-kf-pick]").forEach((cb) => {
+          cb.addEventListener("change", () => {
+            const qid = cb.dataset.kfPick;
+            if (cb.checked) {
+              const q = QUESTION_MAP.get(qid);
+              const qsec = getQuestionQuotaSec(q);
+              const curSel = countSelectedBySec();
+              if (curSel[qsec] + 1 > rem[qsec]) {
+                cb.checked = false;
+                const errEl = document.getElementById("kfExistErr");
+                errEl.textContent = `每人${getQuotaSecLabel(qsec)}最多上报 ${lim[qsec]} 题（当前剩余 ${rem[qsec]} 题）`;
+                errEl.classList.remove("hidden");
+                return;
+              }
+              state.selectedIds.add(qid);
+            } else {
+              state.selectedIds.delete(qid);
+            }
+            renderModalContent();
+          });
+        });
+        const clrBtn = document.getElementById("kfClearSelBtn");
+        if (clrBtn) {
+          clrBtn.addEventListener("click", () => {
+            state.selectedIds.clear();
+            renderModalContent();
+          });
+        }
+        const impBtn = document.getElementById("kfImportExistBtn");
+        if (impBtn) {
+          impBtn.addEventListener("click", async () => {
+            const errEl = document.getElementById("kfExistErr");
+            errEl.classList.add("hidden");
+            const ids = Array.from(state.selectedIds);
+            if (!ids.length) return;
+            if (!STATS_API_BASE) {
+              const loc = store.localKf2026 || { existing: {}, cards: [], myVotes: {} };
+              const nowTs = Math.floor(Date.now() / 1000);
+              let added = 0;
+              for (const qid of ids) {
+                if (loc.myVotes[qid]) continue;
+                const q = QUESTION_MAP.get(qid);
+                const qsec = getQuestionQuotaSec(q);
+                loc.myVotes[qid] = qsec;
+                loc.existing[qid] = {
+                  freq: ((loc.existing[qid] && loc.existing[qid].freq) || 0) + 1,
+                  lastAt: nowTs,
+                };
+                added += 1;
+              }
+              store.localKf2026 = loc;
+              saveState();
+              loadLocalOfflineKf2026();
+              state.selectedIds.clear();
+              if (runtime.view === "home") renderHome();
+              showToast(`已导入 ${added} 道题到 2026 开发区真题`);
+              renderModalContent();
+              return;
+            }
+            const cap = readKfCaptcha();
+            if (!cap.ok) return;
+            impBtn.disabled = true;
+            try {
+              const resp = await fetch(`${STATS_API_BASE}/kf2026/import-existing`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  ids,
+                  kfToken: store.kfToken || "",
+                  captchaToken: cap.token,
+                  captchaCode: cap.code,
+                }),
+              });
+              const res = await resp.json();
+              if (res.kfToken) {
+                store.kfToken = res.kfToken;
+                saveState();
+              }
+              if (!resp.ok || !res.ok) {
+                if (res.needCaptcha) {
+                  store.kfToken = "";
+                  saveState();
+                  if (!needCap) {
+                    renderModalContent();
+                    return;
+                  }
+                  refreshKfCaptcha();
+                }
+                errEl.textContent = res.error || "导入失败";
+                errEl.classList.remove("hidden");
+                impBtn.disabled = false;
+                return;
+              }
+              if (res.summary) applyKf2026Summary(res.summary, res.myQuota);
+              state.selectedIds.clear();
+              if (runtime.view === "home") renderHome();
+              showToast(`已导入 ${res.imported} 道题并更新考频`);
+              renderModalContent();
+            } catch {
+              errEl.textContent = "网络异常，请稍后再试";
+              errEl.classList.remove("hidden");
+              impBtn.disabled = false;
+            }
+          });
+        }
+      } else if (state.tab === "card") {
+        body.querySelectorAll("[data-kf-ctype]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.cardType = btn.dataset.kfCtype;
+            renderModalContent();
+          });
+        });
+        const chEl = document.getElementById("kfCardChapter");
+        if (chEl) chEl.addEventListener("change", () => (state.cardChapter = chEl.value));
+        const tEl = document.getElementById("kfCardTitle");
+        if (tEl) tEl.addEventListener("input", () => (state.cardTitle = tEl.value));
+        const sEl = document.getElementById("kfCardStem");
+        if (sEl) {
+          sEl.addEventListener("input", () => {
+            state.cardStem = sEl.value;
+            const simWrap = document.getElementById("kfSimWrap");
+            const trim = state.cardStem.trim();
+            if (!simWrap) return;
+            if (trim.length < 4) {
+              simWrap.innerHTML = "";
+              return;
+            }
+            const clean = trim.replace(/[\s，。？！、；：“”‘’（）()\[\]【】,.?!:;]+/g, "").toLowerCase();
+            const grams = new Set();
+            for (let i = 0; i <= clean.length - 3; i++) grams.add(clean.slice(i, i + 3));
+            const scored = [];
+            for (const q of getAllSearchableQuestions()) {
+              const hay = ((q.stem || "") + (q.cardTitle || "")).replace(/[\s，。？！、；：“”‘’（）()\[\]【】,.?!:;]+/g, "").toLowerCase();
+              if (!hay) continue;
+              if (hay.includes(clean.slice(0, Math.min(10, clean.length)))) {
+                scored.push({ q, score: 100 });
+                continue;
+              }
+              let hit = 0;
+              for (const g of grams) {
+                if (hay.includes(g)) hit += 1;
+              }
+              if (hit >= Math.min(2, grams.size) && hit / grams.size >= 0.4) {
+                scored.push({ q, score: hit });
+              }
+            }
+            scored.sort((a, b) => b.score - a.score);
+            const sims = scored.slice(0, 3).map((x) => x.q);
+            if (!sims.length) {
+              simWrap.innerHTML = "";
+              return;
+            }
+            simWrap.innerHTML = `
+              <div class="kf-sim-box">
+                <div style="font-size:12px;color:var(--text-secondary);margin-bottom:5px;">题库中已有相似题目，可直接 +1 累加考频：</div>
+                ${sims
+                  .map(
+                    (sq) => `
+                    <div class="kf-sim-row">
+                      <span class="kf-sim-stem">${escHtml(sq.stem)}</span>
+                      <button type="button" class="btn btn-sm" data-kf-quick-up="${sq.id}" ${myVotedSet.has(sq.id) ? "disabled" : ""}>${myVotedSet.has(sq.id) ? "已报" : "+1 考到"}</button>
+                    </div>`
+                  )
+                  .join("")}
+              </div>
+            `;
+            simWrap.querySelectorAll("[data-kf-quick-up]").forEach((qb) => {
+              qb.addEventListener("click", () => handleUpvoteItem(qb.dataset.kfQuickUp, document.getElementById("kfCardErr")));
+            });
+          });
+        }
+        const aEl = document.getElementById("kfCardAns");
+        if (aEl) aEl.addEventListener("input", () => (state.cardAnswer = aEl.value));
+        const eEl = document.getElementById("kfCardExp");
+        if (eEl) eEl.addEventListener("input", () => (state.cardExplain = eEl.value));
+        body.querySelectorAll("[data-kf-quick-up]").forEach((qb) => {
+          qb.addEventListener("click", () => handleUpvoteItem(qb.dataset.kfQuickUp, document.getElementById("kfCardErr")));
+        });
+
+        const createBtn = document.getElementById("kfCreateCardBtn");
+        if (createBtn) {
+          createBtn.addEventListener("click", async () => {
+            const errEl = document.getElementById("kfCardErr");
+            errEl.classList.add("hidden");
+            const stem = state.cardStem.trim();
+            const ans = state.cardAnswer.trim();
+            if (stem.length < 4) {
+              errEl.textContent = "题目回忆 / 考点提问至少需要 4 个字";
+              errEl.classList.remove("hidden");
+              return;
+            }
+            if (ans.length < 2) {
+              errEl.textContent = "请填写核心结论或参考答案";
+              errEl.classList.remove("hidden");
+              return;
+            }
+            if (rem[state.cardType] <= 0) {
+              errEl.textContent = `每人${getQuotaSecLabel(state.cardType)}最多上报 ${lim[state.cardType]} 题（当前已满）`;
+              errEl.classList.remove("hidden");
+              return;
+            }
+            if (!STATS_API_BASE) {
+              const loc = store.localKf2026 || { existing: {}, cards: [], myVotes: {} };
+              const nowTs = Math.floor(Date.now() / 1000);
+              const cid = "kf26-" + Math.random().toString(16).slice(2, 10);
+              loc.cards.unshift({
+                id: cid,
+                cardTitle: state.cardTitle.trim() || stem.slice(0, 24),
+                stem,
+                answerText: ans,
+                explanation: state.cardExplain.trim(),
+                chapter: state.cardChapter,
+                qType: state.cardType,
+                freq: 1,
+                createdAt: nowTs,
+                lastAt: nowTs,
+              });
+              loc.myVotes[cid] = state.cardType;
+              store.localKf2026 = loc;
+              saveState();
+              loadLocalOfflineKf2026();
+              state.cardTitle = "";
+              state.cardStem = "";
+              state.cardAnswer = "";
+              state.cardExplain = "";
+              if (runtime.view === "home") renderHome();
+              showToast("已保存为知识卡片并加入 2026 开发区真题");
+              state.tab = "rank";
+              renderModalContent();
+              return;
+            }
+            const cap = readKfCaptcha();
+            if (!cap.ok) return;
+            createBtn.disabled = true;
+            try {
+              const resp = await fetch(`${STATS_API_BASE}/kf2026/create-card`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  title: state.cardTitle.trim(),
+                  stem,
+                  answerText: ans,
+                  explanation: state.cardExplain.trim(),
+                  chapter: state.cardChapter,
+                  qType: state.cardType,
+                  kfToken: store.kfToken || "",
+                  captchaToken: cap.token,
+                  captchaCode: cap.code,
+                }),
+              });
+              const res = await resp.json();
+              if (res.kfToken) {
+                store.kfToken = res.kfToken;
+                saveState();
+              }
+              if (!resp.ok || !res.ok) {
+                if (res.needCaptcha) {
+                  store.kfToken = "";
+                  saveState();
+                  if (!needCap) {
+                    renderModalContent();
+                    return;
+                  }
+                  refreshKfCaptcha();
+                }
+                errEl.textContent = res.error || "保存失败";
+                errEl.classList.remove("hidden");
+                createBtn.disabled = false;
+                return;
+              }
+              if (res.summary) applyKf2026Summary(res.summary, res.myQuota);
+              state.cardTitle = "";
+              state.cardStem = "";
+              state.cardAnswer = "";
+              state.cardExplain = "";
+              if (runtime.view === "home") renderHome();
+              showToast(res.merged ? "已匹配到同题卡片并累加考频 +1" : "已新增知识卡片并加入 2026 开发区真题");
+              state.tab = "rank";
+              renderModalContent();
+            } catch {
+              errEl.textContent = "网络异常，请稍后再试";
+              errEl.classList.remove("hidden");
+              createBtn.disabled = false;
+            }
+          });
+        }
+      } else {
+        body.querySelectorAll("[data-kf-rfilter]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.rankFilter = btn.dataset.kfRfilter;
+            renderModalContent();
+          });
+        });
+        body.querySelectorAll("[data-kf-up]").forEach((btn) => {
+          btn.addEventListener("click", () => handleUpvoteItem(btn.dataset.kfUp, document.getElementById("kfRankErr")));
+        });
+        const rpBtn = document.getElementById("kfRankPracticeBtn");
+        if (rpBtn) {
+          rpBtn.addEventListener("click", () => {
+            const list = getKf2026Questions(null).filter((q) => {
+              if (state.rankFilter === "all") return true;
+              if (state.rankFilter === "card") return Boolean(q.isKf2026);
+              return getQuestionQuotaSec(q) === state.rankFilter;
+            });
+            if (!list.length) return;
+            closeModal();
+            startPractice(
+              list.map((q) => q.id),
+              { title: "2026 开发区真题（按考频）", mode: "custom", reciteMode: false }
+            );
+          });
+        }
+      }
+    };
+
+    renderModalContent();
+  }
+
   // ================= INIT =================
   function init() {
     applyTheme();
@@ -4745,6 +5792,7 @@
     document.addEventListener("keydown", handleKeyDown);
     renderHome();
     fetchRemoteStats(true);
+    fetchKf2026(true);
     if (store.syncId && store.autoSync && store.syncToken && STATS_API_BASE) {
       pullCloudSync(store.syncId, store.syncPin, { overwrite: false, silent: true, pushBackAfterMerge: false });
     }

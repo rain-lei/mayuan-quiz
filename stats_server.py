@@ -39,6 +39,15 @@ MAX_ACTIVE_CAPTCHAS = 4000
 SYNC_TOKEN_TTL_SEC = 30 * 86400
 PIN_FAIL_WINDOW_SEC = 600.0
 PIN_FAIL_MAX = 6
+KF2026_MAX_CARDS = 500
+KF2026_MAX_BATCH = 20
+KF2026_IMPORT_MAX_PER_HOUR = 80
+KF2026_CREATE_MAX_PER_HOUR = 15
+KF2026_NEW_ACTOR_MAX_PER_HOUR = 4
+KF2026_QUOTA_LIMITS = {"single": 20, "multiple": 10, "judge": 10}
+KF2026_QUOTA_TOTAL = 40
+VALID_CHAPTERS = {"", "导论", "第一章", "第二章", "第三章", "第四章", "第五章", "第六章", "第七章"}
+VALID_KF_CARD_TYPES = {"single", "multiple", "judge"}
 
 ALLOWED_SYNC_KEYS = {
     "theme",
@@ -130,7 +139,7 @@ def render_captcha_svg(code: str) -> str:
 class StatsStore:
     def __init__(self, db_path: str, questions_js_path: str):
         self.db_path = db_path
-        self.valid_questions = self._load_valid_questions(questions_js_path)
+        self.valid_questions, self.question_quota_sec = self._load_valid_questions(questions_js_path)
         self.lock = threading.Lock()
         self.rate_lock = threading.Lock()
         self.rate_buckets: dict[str, deque] = {}
@@ -139,12 +148,17 @@ class StatsStore:
         self.sync_rate_buckets: dict[str, deque] = {}
         self.captcha_rate_buckets: dict[str, deque] = {}
         self.create_buckets: dict[str, deque] = {}
+        self.kf_import_buckets: dict[str, deque] = {}
+        self.kf_create_buckets: dict[str, deque] = {}
+        self.kf_new_actor_buckets: dict[str, deque] = {}
         self.pin_fail_buckets: dict[str, deque] = {}
         self.record_dedup: dict[str, float] = {}  # "ip:qid" -> expires_at
         self.doubt_votes: dict[str, float] = {}  # "ip:qid" -> expires_at
         self.captchas: dict[str, tuple[str, float, str]] = {}  # token -> (answer, expires_at, ip)
         self.last_rate_prune = time.monotonic()
         self._summary_cache: bytes | None = None
+        self._kf2026_cache: bytes | None = None
+        self.kf2026_card_types: dict[str, str] = {}
 
         os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
         self.hmac_key = self._load_or_create_hmac_key(db_path)
@@ -204,6 +218,32 @@ class StatsStore:
         expected_sig = hmac.new(self.hmac_key, msg.encode("ascii"), hashlib.sha256).hexdigest()[:32]
         return secrets.compare_digest(t_sig, expected_sig)
 
+    def _issue_kf_token(self, actor_id: str | None = None) -> tuple[str, str]:
+        aid = actor_id if (actor_id and re.match(r"^[0-9a-f]{16}$", actor_id)) else secrets.token_hex(8)
+        exp = int(time.time()) + SYNC_TOKEN_TTL_SEC
+        msg = f"kf26:{aid}:{exp}"
+        sig = hmac.new(self.hmac_key, msg.encode("ascii"), hashlib.sha256).hexdigest()[:32]
+        return aid, f"{msg}:{sig}"
+
+    def _verify_kf_token(self, token: str | None) -> str | None:
+        if not token or not isinstance(token, str):
+            return None
+        parts = token.split(":")
+        if len(parts) != 4 or parts[0] != "kf26":
+            return None
+        aid, exp_str, sig = parts[1], parts[2], parts[3]
+        if not re.match(r"^[0-9a-f]{16}$", aid):
+            return None
+        try:
+            exp = int(exp_str)
+        except ValueError:
+            return None
+        if exp < int(time.time()):
+            return None
+        msg = f"kf26:{aid}:{exp_str}"
+        expected_sig = hmac.new(self.hmac_key, msg.encode("ascii"), hashlib.sha256).hexdigest()[:32]
+        return aid if secrets.compare_digest(sig, expected_sig) else None
+
     def _check_bucket(self, buckets: dict[str, deque], ip: str, window: float, limit: int) -> bool:
         now = time.monotonic()
         with self.rate_lock:
@@ -254,11 +294,12 @@ class StatsStore:
             return False, "图形验证码错误，请刷新后重新输入"
         return True, ""
 
-    def _load_valid_questions(self, questions_js_path: str) -> dict[str, str]:
-        """Return { q_id: section } whitelist from questions.js or questions.json."""
+    def _load_valid_questions(self, questions_js_path: str) -> tuple[dict[str, str], dict[str, str]]:
+        """Return ({ q_id: section }, { q_id: quota_section }) whitelist from questions.js."""
         valid: dict[str, str] = {}
+        quota_sec: dict[str, str] = {}
         if not questions_js_path or not os.path.exists(questions_js_path):
-            return valid
+            return valid, quota_sec
         with open(questions_js_path, "r", encoding="utf-8") as f:
             raw = f.read().strip()
         if raw.startswith("window.QUESTION_BANK"):
@@ -272,7 +313,13 @@ class StatsStore:
             sec = q.get("section")
             if isinstance(qid, str) and isinstance(sec, str):
                 valid[qid] = sec
-        return valid
+                if sec == "multiple" or q.get("multiSelect") or q.get("multiInSingle"):
+                    quota_sec[qid] = "multiple"
+                elif sec == "judge":
+                    quota_sec[qid] = "judge"
+                else:
+                    quota_sec[qid] = "single"
+        return valid, quota_sec
 
     def _init_schema(self):
         with self.lock:
@@ -297,8 +344,39 @@ class StatsStore:
                     pin_hash TEXT NOT NULL DEFAULT '',
                     updated_at INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS kf2026_existing (
+                    q_id TEXT PRIMARY KEY,
+                    freq INTEGER NOT NULL DEFAULT 1,
+                    last_at INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS kf2026_cards (
+                    card_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    stem TEXT NOT NULL,
+                    answer_text TEXT NOT NULL,
+                    explanation TEXT NOT NULL DEFAULT '',
+                    chapter TEXT NOT NULL DEFAULT '',
+                    q_type TEXT NOT NULL DEFAULT 'single',
+                    freq INTEGER NOT NULL DEFAULT 1,
+                    created_at INTEGER NOT NULL,
+                    last_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS kf2026_votes (
+                    actor_id TEXT NOT NULL,
+                    item_id TEXT NOT NULL,
+                    quota_sec TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    PRIMARY KEY (actor_id, item_id)
+                );
                 """
             )
+            card_cols = {r[1] for r in self.conn.execute("PRAGMA table_info(kf2026_cards)")}
+            if "q_type" not in card_cols:
+                self.conn.execute("ALTER TABLE kf2026_cards ADD COLUMN q_type TEXT NOT NULL DEFAULT 'single'")
+            self.kf2026_card_types = {
+                r[0]: (r[1] if r[1] in VALID_KF_CARD_TYPES else "single")
+                for r in self.conn.execute("SELECT card_id, q_type FROM kf2026_cards")
+            }
             # Safe migration for existing databases lacking the doubts column
             cols = {r[1] for r in self.conn.execute("PRAGMA table_info(question_stats)")}
             if "doubts" not in cols:
@@ -801,6 +879,388 @@ class StatsStore:
         new_token = self._issue_sync_token(sid, next_hash)
         return 200, {"ok": True, "syncId": sid, "hasPin": bool(next_hash), "syncToken": new_token}
 
+    # ================= 2026 KAIFAQU EXAM IMPORT & FREQUENCY =================
+    @staticmethod
+    def _norm_stem_key(s: str) -> str:
+        return re.sub(r"[\s，。？！、；：“”‘’（）()\[\]【】,.?!:;\"'`-]+", "", s or "").lower()
+
+    @staticmethod
+    def _sec_label(sec: str) -> str:
+        return {"single": "单选题", "multiple": "多选题", "judge": "判断题"}.get(sec, "单选题")
+
+    def _get_actor_quota_unlocked(self, actor_id: str | None) -> dict:
+        used = {"single": 0, "multiple": 0, "judge": 0}
+        my_ids: list[str] = []
+        if actor_id:
+            for iid, qsec in self.conn.execute(
+                "SELECT item_id, quota_sec FROM kf2026_votes WHERE actor_id = ?", (actor_id,)
+            ):
+                my_ids.append(iid)
+                if qsec in used:
+                    used[qsec] += 1
+        total_used = sum(used.values())
+        return {
+            "single": used["single"],
+            "multiple": used["multiple"],
+            "judge": used["judge"],
+            "total": total_used,
+            "limits": {**KF2026_QUOTA_LIMITS, "total": KF2026_QUOTA_TOTAL},
+            "myIds": my_ids,
+        }
+
+    def _build_kf2026_dict_unlocked(self) -> dict:
+        existing: dict[str, dict] = {}
+        total_reports = 0
+        for qid, freq, last_at in self.conn.execute(
+            "SELECT q_id, freq, last_at FROM kf2026_existing WHERE freq > 0 ORDER BY freq DESC, last_at DESC"
+        ):
+            if qid not in self.valid_questions:
+                continue
+            existing[qid] = {"freq": freq, "lastAt": last_at}
+            total_reports += freq
+        cards = []
+        for cid, title, stem, answer_text, explanation, chapter, q_type, freq, created_at, last_at in self.conn.execute(
+            """
+            SELECT card_id, title, stem, answer_text, explanation, chapter, q_type, freq, created_at, last_at
+            FROM kf2026_cards
+            ORDER BY freq DESC, last_at DESC
+            """
+        ):
+            cards.append(
+                {
+                    "id": cid,
+                    "cardTitle": title,
+                    "stem": stem,
+                    "answerText": answer_text,
+                    "explanation": explanation,
+                    "chapter": chapter,
+                    "qType": q_type if q_type in VALID_KF_CARD_TYPES else "single",
+                    "freq": freq,
+                    "createdAt": created_at,
+                    "lastAt": last_at,
+                }
+            )
+            total_reports += freq
+        return {
+            "ok": True,
+            "existing": existing,
+            "cards": cards,
+            "totalItems": len(existing) + len(cards),
+            "totalReports": total_reports,
+            "limits": {**KF2026_QUOTA_LIMITS, "total": KF2026_QUOTA_TOTAL},
+        }
+
+    def get_kf2026_bytes(self, kf_token: str | None = None) -> bytes:
+        actor_id = self._verify_kf_token(kf_token)
+        with self.lock:
+            if not actor_id and self._kf2026_cache is not None:
+                return self._kf2026_cache
+            payload = self._build_kf2026_dict_unlocked()
+            if actor_id:
+                payload["myQuota"] = self._get_actor_quota_unlocked(actor_id)
+                return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            self._kf2026_cache = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            return self._kf2026_cache
+
+    def _require_kf_human(self, kf_token, captcha_token, captcha_code, ip: str) -> tuple[bool, int, str, str, str]:
+        existing_actor = self._verify_kf_token(kf_token)
+        if existing_actor:
+            aid, next_tok = self._issue_kf_token(existing_actor)
+            return True, 200, "", aid, next_tok
+        ok_cap, cap_err = self.verify_captcha(captcha_token, captcha_code, ip)
+        if not ok_cap:
+            return False, 403, cap_err, "", ""
+        if ip and not self._check_bucket(self.kf_new_actor_buckets, ip, SYNC_CREATE_WINDOW_SEC, KF2026_NEW_ACTOR_MAX_PER_HOUR):
+            return False, 429, "当前网络本小时新建上报身份已达上限，请稍后再试", "", ""
+        aid, next_tok = self._issue_kf_token(None)
+        return True, 200, "", aid, next_tok
+
+    def kf2026_import_existing(self, raw_ids, ip: str, kf_token=None, captcha_token=None, captcha_code=None) -> tuple[int, dict]:
+        ok_h, err_code, err_h, actor_id, next_token = self._require_kf_human(kf_token, captcha_token, captcha_code, ip)
+        if not ok_h:
+            return err_code, {"ok": False, "needCaptcha": err_code == 403, "error": err_h}
+        if not isinstance(raw_ids, list) or not raw_ids:
+            return 400, {"ok": False, "error": "请至少选择 1 道题库已有题目"}
+        uniq_ids = []
+        seen = set()
+        for qid in raw_ids[:KF2026_MAX_BATCH]:
+            if isinstance(qid, str) and qid in self.valid_questions and qid not in seen:
+                seen.add(qid)
+                uniq_ids.append(qid)
+        if not uniq_ids:
+            return 400, {"ok": False, "error": "所选题目无效"}
+        if ip and not self._check_bucket(self.kf_import_buckets, ip, SYNC_CREATE_WINDOW_SEC, KF2026_IMPORT_MAX_PER_HOUR):
+            return 429, {"ok": False, "error": "本小时导入次数已达上限，请稍后再试"}
+
+        now_ts = int(time.time())
+        with self.lock:
+            quota = self._get_actor_quota_unlocked(actor_id)
+            already = set(quota["myIds"])
+            to_add = [qid for qid in uniq_ids if qid not in already]
+            skipped = len(uniq_ids) - len(to_add)
+
+            # Check per-section exam paper quota strictly before writing
+            add_counts = {"single": 0, "multiple": 0, "judge": 0}
+            for qid in to_add:
+                qsec = self.question_quota_sec.get(qid, "single")
+                add_counts[qsec] += 1
+            for sec, delta in add_counts.items():
+                if delta > 0 and quota[sec] + delta > KF2026_QUOTA_LIMITS[sec]:
+                    rem = max(0, KF2026_QUOTA_LIMITS[sec] - quota[sec])
+                    return 400, {
+                        "ok": False,
+                        "quotaExceeded": True,
+                        "kfToken": next_token,
+                        "myQuota": quota,
+                        "error": f"每人{self._sec_label(sec)}最多上报 {KF2026_QUOTA_LIMITS[sec]} 题（你已报 {quota[sec]} 题，剩余 {rem} 题，本次选了 {delta} 题）",
+                    }
+            if quota["total"] + len(to_add) > KF2026_QUOTA_TOTAL:
+                return 400, {
+                    "ok": False,
+                    "quotaExceeded": True,
+                    "kfToken": next_token,
+                    "myQuota": quota,
+                    "error": f"每人合计最多上报 {KF2026_QUOTA_TOTAL} 题（单选20+多选10+判断10）",
+                }
+
+            for qid in to_add:
+                qsec = self.question_quota_sec.get(qid, "single")
+                self.conn.execute(
+                    "INSERT INTO kf2026_votes (actor_id, item_id, quota_sec, created_at) VALUES (?, ?, ?, ?)",
+                    (actor_id, qid, qsec, now_ts),
+                )
+                self.conn.execute(
+                    """
+                    INSERT INTO kf2026_existing (q_id, freq, last_at)
+                    VALUES (?, 1, ?)
+                    ON CONFLICT(q_id) DO UPDATE SET
+                        freq = freq + 1,
+                        last_at = excluded.last_at
+                    """,
+                    (qid, now_ts),
+                )
+            if to_add:
+                self.conn.commit()
+                self._kf2026_cache = None
+            summary = self._build_kf2026_dict_unlocked()
+            new_quota = self._get_actor_quota_unlocked(actor_id)
+        return 200, {
+            "ok": True,
+            "imported": len(to_add),
+            "skippedDuplicate": skipped,
+            "kfToken": next_token,
+            "myQuota": new_quota,
+            "summary": summary,
+        }
+
+    def kf2026_create_card(
+        self, title, stem, answer_text, explanation, chapter, q_type, ip: str, kf_token=None, captcha_token=None, captcha_code=None
+    ) -> tuple[int, dict]:
+        ok_h, err_code, err_h, actor_id, next_token = self._require_kf_human(kf_token, captcha_token, captcha_code, ip)
+        if not ok_h:
+            return err_code, {"ok": False, "needCaptcha": err_code == 403, "error": err_h}
+        if ip and not self._check_bucket(self.kf_create_buckets, ip, SYNC_CREATE_WINDOW_SEC, KF2026_CREATE_MAX_PER_HOUR):
+            return 429, {"ok": False, "error": "本小时新增知识卡片已达上限，请稍后再试"}
+
+        clean_title = str(title or "").strip()[:80]
+        clean_stem = str(stem or "").strip()
+        clean_ans = str(answer_text or "").strip()
+        clean_exp = str(explanation or "").strip()[:800]
+        clean_ch = str(chapter or "").strip()
+        if clean_ch not in VALID_CHAPTERS:
+            clean_ch = ""
+        clean_qtype = str(q_type or "single").strip().lower()
+        if clean_qtype not in VALID_KF_CARD_TYPES:
+            clean_qtype = "single"
+        if len(clean_stem) < 4 or len(clean_stem) > 400:
+            return 400, {"ok": False, "error": "题目/考点提问长度需在 4–400 字之间"}
+        if len(clean_ans) < 2 or len(clean_ans) > 800:
+            return 400, {"ok": False, "error": "核心结论/答案长度需在 2–800 字之间"}
+        if not clean_title:
+            clean_title = clean_stem[:24] + ("…" if len(clean_stem) > 24 else "")
+
+        norm_target = self._norm_stem_key(clean_stem)
+        now_ts = int(time.time())
+        with self.lock:
+            quota = self._get_actor_quota_unlocked(actor_id)
+            already = set(quota["myIds"])
+
+            # Check if identical stem already exists -> merge by incrementing freq
+            dup_cid = None
+            dup_qtype = clean_qtype
+            for cid, existing_stem, existing_qt in self.conn.execute("SELECT card_id, stem, q_type FROM kf2026_cards"):
+                if self._norm_stem_key(existing_stem) == norm_target:
+                    dup_cid = cid
+                    dup_qtype = existing_qt if existing_qt in VALID_KF_CARD_TYPES else "single"
+                    break
+
+            if dup_cid:
+                if dup_cid in already:
+                    summary = self._build_kf2026_dict_unlocked()
+                    return 200, {
+                        "ok": True,
+                        "merged": True,
+                        "incremented": False,
+                        "cardId": dup_cid,
+                        "kfToken": next_token,
+                        "myQuota": quota,
+                        "summary": summary,
+                    }
+                if quota[dup_qtype] + 1 > KF2026_QUOTA_LIMITS[dup_qtype]:
+                    return 400, {
+                        "ok": False,
+                        "quotaExceeded": True,
+                        "kfToken": next_token,
+                        "myQuota": quota,
+                        "error": f"每人{self._sec_label(dup_qtype)}最多上报 {KF2026_QUOTA_LIMITS[dup_qtype]} 题（你已报满）",
+                    }
+                self.conn.execute(
+                    "INSERT INTO kf2026_votes (actor_id, item_id, quota_sec, created_at) VALUES (?, ?, ?, ?)",
+                    (actor_id, dup_cid, dup_qtype, now_ts),
+                )
+                self.conn.execute(
+                    "UPDATE kf2026_cards SET freq = freq + 1, last_at = ? WHERE card_id = ?",
+                    (now_ts, dup_cid),
+                )
+                self.conn.commit()
+                self._kf2026_cache = None
+                summary = self._build_kf2026_dict_unlocked()
+                return 200, {
+                    "ok": True,
+                    "merged": True,
+                    "incremented": True,
+                    "cardId": dup_cid,
+                    "kfToken": next_token,
+                    "myQuota": self._get_actor_quota_unlocked(actor_id),
+                    "summary": summary,
+                }
+
+            if quota[clean_qtype] + 1 > KF2026_QUOTA_LIMITS[clean_qtype]:
+                return 400, {
+                    "ok": False,
+                    "quotaExceeded": True,
+                    "kfToken": next_token,
+                    "myQuota": quota,
+                    "error": f"每人{self._sec_label(clean_qtype)}最多上报 {KF2026_QUOTA_LIMITS[clean_qtype]} 题（你已报 {quota[clean_qtype]} 题）",
+                }
+            if quota["total"] + 1 > KF2026_QUOTA_TOTAL:
+                return 400, {
+                    "ok": False,
+                    "quotaExceeded": True,
+                    "kfToken": next_token,
+                    "myQuota": quota,
+                    "error": f"每人合计最多上报 {KF2026_QUOTA_TOTAL} 题（单选20+多选10+判断10）",
+                }
+
+            total_cards = self.conn.execute("SELECT COUNT(*) FROM kf2026_cards").fetchone()[0]
+            if total_cards >= KF2026_MAX_CARDS:
+                return 503, {"ok": False, "error": "2026 开发区知识卡片数量已达上限"}
+
+            cid = "kf26-" + secrets.token_hex(4)
+            while cid in self.kf2026_card_types:
+                cid = "kf26-" + secrets.token_hex(4)
+            self.conn.execute(
+                """
+                INSERT INTO kf2026_cards (card_id, title, stem, answer_text, explanation, chapter, q_type, freq, created_at, last_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                """,
+                (cid, clean_title, clean_stem, clean_ans, clean_exp, clean_ch, clean_qtype, now_ts, now_ts),
+            )
+            self.conn.execute(
+                "INSERT INTO kf2026_votes (actor_id, item_id, quota_sec, created_at) VALUES (?, ?, ?, ?)",
+                (actor_id, cid, clean_qtype, now_ts),
+            )
+            self.conn.commit()
+            self.kf2026_card_types[cid] = clean_qtype
+            self._kf2026_cache = None
+            summary = self._build_kf2026_dict_unlocked()
+            new_quota = self._get_actor_quota_unlocked(actor_id)
+        return 200, {
+            "ok": True,
+            "merged": False,
+            "cardId": cid,
+            "kfToken": next_token,
+            "myQuota": new_quota,
+            "summary": summary,
+        }
+
+    def kf2026_upvote(self, item_id, ip: str, kf_token=None, captcha_token=None, captcha_code=None) -> tuple[int, dict]:
+        ok_h, err_code, err_h, actor_id, next_token = self._require_kf_human(kf_token, captcha_token, captcha_code, ip)
+        if not ok_h:
+            return err_code, {"ok": False, "needCaptcha": err_code == 403, "error": err_h}
+        if not isinstance(item_id, str) or not item_id.strip():
+            return 400, {"ok": False, "error": "无效的题目编号"}
+        iid = item_id.strip()
+        is_existing = iid in self.valid_questions
+        is_card = iid in self.kf2026_card_types
+        if not is_existing and not is_card:
+            return 404, {"ok": False, "error": "题目不存在"}
+        if ip and not self._check_bucket(self.kf_import_buckets, ip, SYNC_CREATE_WINDOW_SEC, KF2026_IMPORT_MAX_PER_HOUR):
+            return 429, {"ok": False, "error": "操作过于频繁，请稍后再试"}
+
+        qsec = self.question_quota_sec.get(iid, "single") if is_existing else self.kf2026_card_types.get(iid, "single")
+        now_ts = int(time.time())
+        with self.lock:
+            quota = self._get_actor_quota_unlocked(actor_id)
+            if iid in set(quota["myIds"]):
+                summary = self._build_kf2026_dict_unlocked()
+                return 200, {
+                    "ok": True,
+                    "id": iid,
+                    "incremented": False,
+                    "kfToken": next_token,
+                    "myQuota": quota,
+                    "summary": summary,
+                }
+            if quota[qsec] + 1 > KF2026_QUOTA_LIMITS[qsec]:
+                return 400, {
+                    "ok": False,
+                    "quotaExceeded": True,
+                    "kfToken": next_token,
+                    "myQuota": quota,
+                    "error": f"每人{self._sec_label(qsec)}最多上报 {KF2026_QUOTA_LIMITS[qsec]} 题（你已报满）",
+                }
+            if quota["total"] + 1 > KF2026_QUOTA_TOTAL:
+                return 400, {
+                    "ok": False,
+                    "quotaExceeded": True,
+                    "kfToken": next_token,
+                    "myQuota": quota,
+                    "error": f"每人合计最多上报 {KF2026_QUOTA_TOTAL} 题",
+                }
+            self.conn.execute(
+                "INSERT INTO kf2026_votes (actor_id, item_id, quota_sec, created_at) VALUES (?, ?, ?, ?)",
+                (actor_id, iid, qsec, now_ts),
+            )
+            if is_existing:
+                self.conn.execute(
+                    """
+                    INSERT INTO kf2026_existing (q_id, freq, last_at)
+                    VALUES (?, 1, ?)
+                    ON CONFLICT(q_id) DO UPDATE SET
+                        freq = freq + 1,
+                        last_at = excluded.last_at
+                    """,
+                    (iid, now_ts),
+                )
+            else:
+                self.conn.execute(
+                    "UPDATE kf2026_cards SET freq = freq + 1, last_at = ? WHERE card_id = ?",
+                    (now_ts, iid),
+                )
+            self.conn.commit()
+            self._kf2026_cache = None
+            summary = self._build_kf2026_dict_unlocked()
+            new_quota = self._get_actor_quota_unlocked(actor_id)
+        return 200, {
+            "ok": True,
+            "id": iid,
+            "incremented": True,
+            "kfToken": next_token,
+            "myQuota": new_quota,
+            "summary": summary,
+        }
+
 
 def make_handler(store: StatsStore):
     class Handler(BaseHTTPRequestHandler):
@@ -866,6 +1326,9 @@ def make_handler(store: StatsStore):
             elif path in ("/captcha", "/api/stats/captcha"):
                 code, res = store.create_captcha(self._client_ip())
                 self._send_json(code, res)
+            elif path in ("/kf2026", "/api/stats/kf2026"):
+                kf_tok = self.headers.get("X-KF-Token", "").strip()
+                self._send_bytes(200, store.get_kf2026_bytes(kf_tok or None))
             elif path in ("/", "/summary", "/api/stats", "/api/stats/summary"):
                 self._send_bytes(200, store.get_summary_bytes())
             else:
@@ -940,6 +1403,38 @@ def make_handler(store: StatsStore):
                     data.get("newPin"),
                     ip,
                     data.get("syncToken"),
+                    data.get("captchaToken"),
+                    data.get("captchaCode"),
+                )
+                self._send_json(code, res)
+            elif path in ("/kf2026/import-existing", "/api/stats/kf2026/import-existing"):
+                code, res = store.kf2026_import_existing(
+                    data.get("ids"),
+                    ip,
+                    data.get("kfToken"),
+                    data.get("captchaToken"),
+                    data.get("captchaCode"),
+                )
+                self._send_json(code, res)
+            elif path in ("/kf2026/create-card", "/api/stats/kf2026/create-card"):
+                code, res = store.kf2026_create_card(
+                    data.get("title"),
+                    data.get("stem"),
+                    data.get("answerText"),
+                    data.get("explanation"),
+                    data.get("chapter"),
+                    data.get("qType"),
+                    ip,
+                    data.get("kfToken"),
+                    data.get("captchaToken"),
+                    data.get("captchaCode"),
+                )
+                self._send_json(code, res)
+            elif path in ("/kf2026/upvote", "/api/stats/kf2026/upvote"):
+                code, res = store.kf2026_upvote(
+                    data.get("id"),
+                    ip,
+                    data.get("kfToken"),
                     data.get("captchaToken"),
                     data.get("captchaCode"),
                 )
