@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#a8201a" />
+  <meta name="description" content="《马克思主义基本原理（2023年版）》527题校订整合刷题工具：含2025/2026真题、逐题教材页码解析、全站实时正确率与易错榜、期末40题仿真模考。" />
+  <meta property="og:title" content="马原统一题库 · 刷题复习工具" />
+  <meta property="og:description" content="527题对照2023版教材校订，支持筛选题型、未做+错题攻坚、选项乱序解析同步、全站易错榜与仿真模考。" />
+  <meta property="og:type" content="website" />
+  <title>马原统一题库 · 刷题复习工具</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=15" />
+  <link rel="apple-touch-icon" href="./favicon.svg?v=15" />
+  <link rel="stylesheet" href="./styles.css?v=15" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Navigation -->
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand" id="brandHomeBtn" role="button" tabindex="0" title="返回总览">
+          <img class="brand-logo" src="./favicon.svg?v=15" alt="马原刷题" width="36" height="36" />
+          <div class="brand-text">
+            <span class="brand-title">马原刷题复习</span>
+            <span class="brand-sub" id="brandSub">校订整合版</span>
+          </div>
+        </div>
+
+        <nav class="nav-tabs" aria-label="主导航">
+          <button class="nav-tab active" data-view="home">总览</button>
+          <button class="nav-tab" data-view="practice">刷题</button>
+          <button class="nav-tab" data-view="wrong">
+            错题 <span class="nav-badge" id="navWrongBadge">0</span>
+          </button>
+          <button class="nav-tab" data-view="exam">模拟考</button>
+          <button class="nav-tab" data-view="browse">检索</button>
+        </nav>
+
+        <div class="topbar-actions">
+          <button class="sync-pill-btn" id="syncBtn" title="4位同步码云端同步进度" aria-label="云端同步">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+            <span id="syncBtnText">云同步</span>
+          </button>
+          <button class="icon-btn" id="shortcutsBtn" title="键盘快捷键 (?)" aria-label="键盘快捷键">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M8 16h8"/></svg>
+          </button>
+          <button class="icon-btn" id="themeToggleBtn" title="切换日间/夜间模式" aria-label="切换主题"></button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Content Views -->
+    <main class="main-container">
+      <section id="view-home" class="view active"></section>
+      <section id="view-practice" class="view"></section>
+      <section id="view-wrong" class="view"></section>
+      <section id="view-exam" class="view"></section>
+      <section id="view-browse" class="view"></section>
+    </main>
+  </div>
+
+  <!-- Modal Container -->
+  <div id="modalOverlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-card" id="modalCard">
+      <div class="modal-header">
+        <h3 id="modalTitle">提示</h3>
+        <button class="modal-close" id="modalCloseBtn" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-footer" id="modalFooter"></div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- Hidden File Input for Import -->
+  <input type="file" id="importFileInput" accept="application/json" style="display:none" />
+
+  <script src="./questions.js?v=15"></script>
+  <script src="./app.js?v=15"></script>
+</body>
+</html>
