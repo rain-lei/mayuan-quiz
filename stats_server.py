@@ -5,7 +5,9 @@ Uses Python 3 stdlib (ThreadingHTTPServer + sqlite3 WAL mode).
 """
 
 import argparse
+import base64
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -21,11 +23,20 @@ MAX_BODY_BYTES = 262144
 MAX_BATCH_ITEMS = 120
 RATE_WINDOW_SEC = 60.0
 RATE_MAX_POSTS = 240
+SYNC_RATE_MAX_PER_MIN = 60
+CAPTCHA_RATE_MAX_PER_MIN = 30
+SYNC_CREATE_WINDOW_SEC = 3600.0
+SYNC_CREATE_MAX_PER_HOUR = 5
+MAX_SYNC_ACCOUNTS = 10000
+CAPTCHA_TTL_SEC = 180.0
+MAX_ACTIVE_CAPTCHAS = 4000
+SYNC_TOKEN_TTL_SEC = 30 * 86400
 PIN_FAIL_WINDOW_SEC = 600.0
 PIN_FAIL_MAX = 6
 
 SYNC_ID_RE = re.compile(r"^[A-Z]{4}$")
 SYNC_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+CAPTCHA_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 RESERVED_SYNC_IDS = {
     s.strip().upper()
     for s in os.environ.get("RESERVED_SYNC_IDS", "").split(",")
@@ -53,6 +64,50 @@ def verify_pin(pin: str, stored_hash: str) -> bool:
     return secrets.compare_digest(actual, expected)
 
 
+def render_captcha_svg(code: str) -> str:
+    """Generate a compact, distorted SVG graphic CAPTCHA (zero external dependencies)."""
+    bg_colors = ("#f8f5ef", "#f4f6fa", "#f9f4f2", "#f3f7f4")
+    fg_palette = ("#a8201a", "#1d4ed8", "#0f766e", "#7c3aed", "#b45309", "#1e293b")
+    bg = secrets.choice(bg_colors)
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="136" height="44" viewBox="0 0 136 44">',
+        f'<rect width="136" height="44" rx="8" fill="{bg}"/>',
+    ]
+    # Interference Bezier curves
+    for _ in range(4):
+        x1 = secrets.randbelow(25)
+        y1 = 6 + secrets.randbelow(32)
+        cx = 35 + secrets.randbelow(66)
+        cy = secrets.randbelow(44)
+        x2 = 110 + secrets.randbelow(26)
+        y2 = 6 + secrets.randbelow(32)
+        col = secrets.choice(fg_palette)
+        parts.append(
+            f'<path d="M{x1},{y1} Q{cx},{cy} {x2},{y2}" fill="none" stroke="{col}" stroke-opacity="0.28" stroke-width="1.6"/>'
+        )
+    # Noise dots
+    for _ in range(28):
+        dx = 4 + secrets.randbelow(128)
+        dy = 4 + secrets.randbelow(36)
+        r = 1 + (secrets.randbelow(2) * 0.6)
+        col = secrets.choice(fg_palette)
+        parts.append(f'<circle cx="{dx}" cy="{dy}" r="{r:.1f}" fill="{col}" fill-opacity="0.32"/>')
+    # Distorted characters
+    for idx, ch in enumerate(code):
+        x = 16 + idx * 29 + secrets.randbelow(7)
+        y = 29 + secrets.randbelow(8) - 3
+        rot = secrets.randbelow(37) - 18
+        fs = 23 + secrets.randbelow(5)
+        col = secrets.choice(fg_palette)
+        parts.append(
+            f'<text x="{x}" y="{y}" font-family="ui-monospace,Consolas,Menlo,monospace" '
+            f'font-size="{fs}" font-weight="800" fill="{col}" '
+            f'transform="rotate({rot} {x} {y})">{ch}</text>'
+        )
+    parts.append("</svg>")
+    return "".join(parts)
+
+
 class StatsStore:
     def __init__(self, db_path: str, questions_js_path: str):
         self.db_path = db_path
@@ -60,16 +115,120 @@ class StatsStore:
         self.lock = threading.Lock()
         self.rate_lock = threading.Lock()
         self.rate_buckets: dict[str, deque] = {}
+        self.sync_rate_buckets: dict[str, deque] = {}
+        self.captcha_rate_buckets: dict[str, deque] = {}
+        self.create_buckets: dict[str, deque] = {}
         self.pin_fail_buckets: dict[str, deque] = {}
+        self.captchas: dict[str, tuple[str, float, str]] = {}  # token -> (answer, expires_at, ip)
         self.last_rate_prune = time.monotonic()
         self._summary_cache: bytes | None = None
 
         os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+        self.hmac_key = self._load_or_create_hmac_key(db_path)
         self.conn = sqlite3.connect(db_path, check_same_thread=False)
         self.conn.execute("PRAGMA journal_mode=WAL;")
         self.conn.execute("PRAGMA synchronous=NORMAL;")
         self.conn.execute("PRAGMA busy_timeout=5000;")
         self._init_schema()
+
+    @staticmethod
+    def _load_or_create_hmac_key(db_path: str) -> bytes:
+        key_path = os.path.join(os.path.dirname(os.path.abspath(db_path)), ".sync_hmac_key")
+        try:
+            if os.path.exists(key_path):
+                with open(key_path, "rb") as f:
+                    data = f.read().strip()
+                    if len(data) >= 32:
+                        return data
+        except OSError:
+            pass
+        key = secrets.token_hex(32).encode("ascii")
+        try:
+            with open(key_path, "wb") as f:
+                f.write(key)
+            os.chmod(key_path, 0o600)
+        except OSError:
+            pass
+        return key
+
+    def _issue_sync_token(self, sync_id: str, pin_hash: str) -> str:
+        exp = int(time.time()) + SYNC_TOKEN_TTL_SEC
+        pv = hashlib.sha256((pin_hash or "").encode("utf-8")).hexdigest()[:12]
+        msg = f"{sync_id}:{pv}:{exp}"
+        sig = hmac.new(self.hmac_key, msg.encode("ascii"), hashlib.sha256).hexdigest()[:32]
+        return f"{msg}:{sig}"
+
+    def _verify_sync_token(self, token: str | None, sync_id: str, pin_hash: str) -> bool:
+        if not token or not isinstance(token, str):
+            return False
+        parts = token.split(":")
+        if len(parts) != 4:
+            return False
+        t_sid, t_pv, t_exp_str, t_sig = parts
+        if t_sid != sync_id:
+            return False
+        try:
+            exp = int(t_exp_str)
+        except ValueError:
+            return False
+        if exp < int(time.time()):
+            return False
+        expected_pv = hashlib.sha256((pin_hash or "").encode("utf-8")).hexdigest()[:12]
+        if not secrets.compare_digest(t_pv, expected_pv):
+            return False
+        msg = f"{t_sid}:{t_pv}:{t_exp_str}"
+        expected_sig = hmac.new(self.hmac_key, msg.encode("ascii"), hashlib.sha256).hexdigest()[:32]
+        return secrets.compare_digest(t_sig, expected_sig)
+
+    def _check_bucket(self, buckets: dict[str, deque], ip: str, window: float, limit: int) -> bool:
+        now = time.monotonic()
+        with self.rate_lock:
+            dq = buckets.setdefault(ip, deque())
+            cutoff = now - window
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            if len(dq) >= limit:
+                return False
+            dq.append(now)
+            return True
+
+    def create_captcha(self, ip: str) -> tuple[int, dict]:
+        if not self._check_bucket(self.captcha_rate_buckets, ip, RATE_WINDOW_SEC, CAPTCHA_RATE_MAX_PER_MIN):
+            return 429, {"ok": False, "error": "验证码获取过于频繁，请稍后再试"}
+        code = "".join(secrets.choice(CAPTCHA_ALPHABET) for _ in range(4))
+        token = secrets.token_hex(16)
+        now = time.monotonic()
+        with self.rate_lock:
+            # Prune expired entries if cache grows
+            if len(self.captchas) >= MAX_ACTIVE_CAPTCHAS:
+                expired = [k for k, v in self.captchas.items() if v[1] <= now]
+                for k in expired:
+                    del self.captchas[k]
+                while len(self.captchas) >= MAX_ACTIVE_CAPTCHAS:
+                    self.captchas.pop(next(iter(self.captchas)))
+            self.captchas[token] = (code, now + CAPTCHA_TTL_SEC, ip)
+        svg = render_captcha_svg(code)
+        data_uri = "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
+        return 200, {"ok": True, "token": token, "image": data_uri, "expiresIn": int(CAPTCHA_TTL_SEC)}
+
+    def verify_captcha(self, token, code, ip: str) -> tuple[bool, str]:
+        if not isinstance(token, str) or not isinstance(code, str) or not token.strip() or not code.strip():
+            return False, "请先输入人机图形验证码"
+        tok = token.strip()
+        ans = re.sub(r"\s+", "", code).upper()
+        now = time.monotonic()
+        with self.rate_lock:
+            entry = self.captchas.pop(tok, None)  # Single-use: consume immediately
+        if not entry:
+            return False, "图形验证码已失效，请点击刷新后重试"
+        expected, exp_at, orig_ip = entry
+        if exp_at < now:
+            return False, "图形验证码已过期，请点击刷新"
+        if orig_ip != ip:
+            return False, "验证环境不匹配，请刷新图形验证码重试"
+        if not secrets.compare_digest(ans, expected):
+            return False, "图形验证码错误，请刷新后重新输入"
+        return True, ""
 
     def _load_valid_questions(self, questions_js_path: str) -> dict[str, str]:
         """Return { q_id: section } whitelist from questions.js or questions.json."""
@@ -404,17 +563,29 @@ class StatsStore:
             return None
         return raw
 
-    def sync_create(self, data, custom_id=None, pin=None) -> tuple[int, dict]:
+    def sync_create(self, data, custom_id=None, pin=None, captcha_token=None, captcha_code=None, ip: str = "") -> tuple[int, dict]:
+        if not self._check_bucket(self.sync_rate_buckets, ip, RATE_WINDOW_SEC, SYNC_RATE_MAX_PER_MIN):
+            return 429, {"ok": False, "error": "同步请求过于频繁，请稍后再试"}
+        ok_cap, cap_err = self.verify_captcha(captcha_token, captcha_code, ip)
+        if not ok_cap:
+            return 403, {"ok": False, "needCaptcha": True, "error": cap_err}
+        if not self._check_bucket(self.create_buckets, ip, SYNC_CREATE_WINDOW_SEC, SYNC_CREATE_MAX_PER_HOUR):
+            return 429, {"ok": False, "error": "本小时创建同步码次数已达上限，请稍后再试"}
+
         payload = self._serialize_sync_data(data)
         if payload is None:
             return 400, {"ok": False, "error": "同步数据格式无效或超出大小限制"}
         norm_pin = self._normalize_pin(pin)
         if norm_pin is None:
-            return 400, {"ok": False, "error": "验证码长度需为 4–16 位（或留空不设）"}
+            return 400, {"ok": False, "error": "口令验证码长度需为 4–16 位（或留空不设）"}
         pin_hash = hash_pin(norm_pin) if norm_pin else ""
         now_ts = int(time.time())
 
         with self.lock:
+            total_rows = self.conn.execute("SELECT COUNT(*) FROM user_sync").fetchone()[0]
+            if total_rows >= MAX_SYNC_ACCOUNTS:
+                return 503, {"ok": False, "error": "云同步名额已满，请使用本地导入/导出备份"}
+
             if custom_id is not None and str(custom_id).strip() != "":
                 sid = self._normalize_sync_id(str(custom_id))
                 if not sid:
@@ -440,45 +611,60 @@ class StatsStore:
                 (sid, payload, pin_hash, now_ts),
             )
             self.conn.commit()
-        return 200, {"ok": True, "syncId": sid, "hasPin": bool(pin_hash), "updatedAt": now_ts}
+        sync_token = self._issue_sync_token(sid, pin_hash)
+        return 200, {"ok": True, "syncId": sid, "hasPin": bool(pin_hash), "updatedAt": now_ts, "syncToken": sync_token}
 
-    def sync_pull(self, raw_id, pin, ip: str) -> tuple[int, dict]:
+    def sync_pull(self, raw_id, pin, ip: str, sync_token=None, captcha_token=None, captcha_code=None) -> tuple[int, dict]:
+        if not self._check_bucket(self.sync_rate_buckets, ip, RATE_WINDOW_SEC, SYNC_RATE_MAX_PER_MIN):
+            return 429, {"ok": False, "error": "同步请求过于频繁，请稍后再试"}
         sid = self._normalize_sync_id(raw_id)
         if not sid:
             return 400, {"ok": False, "error": "同步码必须是 4 个英文字母"}
         if self._is_pin_locked_out(ip, sid):
-            return 429, {"ok": False, "error": "验证码错误次数过多，请 10 分钟后再试"}
+            return 429, {"ok": False, "error": "口令错误次数过多，请 10 分钟后再试"}
 
         with self.lock:
             row = self.conn.execute(
                 "SELECT payload, pin_hash, updated_at FROM user_sync WHERE sync_id = ?", (sid,)
             ).fetchone()
+
+        # Check trusted device token first; if absent/invalid, require human CAPTCHA BEFORE revealing existence!
+        has_valid_token = bool(row) and self._verify_sync_token(sync_token, sid, row[1])
+        if not has_valid_token:
+            ok_cap, cap_err = self.verify_captcha(captcha_token, captcha_code, ip)
+            if not ok_cap:
+                return 403, {"ok": False, "needCaptcha": True, "error": cap_err}
+
         if not row:
             return 404, {"ok": False, "error": f"同步码 {sid} 不存在，请检查拼写或先生成"}
         payload_str, pin_hash, updated_at = row
-        if pin_hash:
+        if pin_hash and not has_valid_token:
             if not verify_pin(str(pin or "").strip(), pin_hash):
                 self._record_pin_failure(ip, sid)
-                return 403, {"ok": False, "needPin": True, "error": "该同步码已开启验证码保护，请输入正确的验证码"}
+                return 403, {"ok": False, "needPin": True, "error": "该同步码已开启口令保护，请输入正确的口令验证码"}
             self._clear_pin_failures(ip, sid)
         try:
             parsed = json.loads(payload_str)
         except Exception:
             parsed = {"records": {}}
+        new_token = self._issue_sync_token(sid, pin_hash)
         return 200, {
             "ok": True,
             "syncId": sid,
             "hasPin": bool(pin_hash),
             "updatedAt": updated_at,
+            "syncToken": new_token,
             "data": parsed,
         }
 
-    def sync_push(self, raw_id, data, pin, ip: str) -> tuple[int, dict]:
+    def sync_push(self, raw_id, data, pin, ip: str, sync_token=None, captcha_token=None, captcha_code=None) -> tuple[int, dict]:
+        if not self._check_bucket(self.sync_rate_buckets, ip, RATE_WINDOW_SEC, SYNC_RATE_MAX_PER_MIN):
+            return 429, {"ok": False, "error": "同步请求过于频繁，请稍后再试"}
         sid = self._normalize_sync_id(raw_id)
         if not sid:
             return 400, {"ok": False, "error": "同步码必须是 4 个英文字母"}
         if self._is_pin_locked_out(ip, sid):
-            return 429, {"ok": False, "error": "验证码错误次数过多，请 10 分钟后再试"}
+            return 429, {"ok": False, "error": "口令错误次数过多，请 10 分钟后再试"}
         payload = self._serialize_sync_data(data)
         if payload is None:
             return 400, {"ok": False, "error": "同步数据格式无效或超出大小限制"}
@@ -486,45 +672,59 @@ class StatsStore:
 
         with self.lock:
             row = self.conn.execute("SELECT pin_hash FROM user_sync WHERE sync_id = ?", (sid,)).fetchone()
+            has_valid_token = bool(row) and self._verify_sync_token(sync_token, sid, row[0])
+            if not has_valid_token:
+                ok_cap, cap_err = self.verify_captcha(captcha_token, captcha_code, ip)
+                if not ok_cap:
+                    return 403, {"ok": False, "needCaptcha": True, "error": cap_err}
             if not row:
                 return 404, {"ok": False, "error": f"同步码 {sid} 不存在，请先创建"}
             pin_hash = row[0]
-            if pin_hash:
+            if pin_hash and not has_valid_token:
                 if not verify_pin(str(pin or "").strip(), pin_hash):
                     self._record_pin_failure(ip, sid)
-                    return 403, {"ok": False, "needPin": True, "error": "验证码错误，上传已被拦截"}
+                    return 403, {"ok": False, "needPin": True, "error": "口令验证码错误，上传已被拦截"}
                 self._clear_pin_failures(ip, sid)
             self.conn.execute(
                 "UPDATE user_sync SET payload = ?, updated_at = ? WHERE sync_id = ?",
                 (payload, now_ts, sid),
             )
             self.conn.commit()
-        return 200, {"ok": True, "syncId": sid, "hasPin": bool(pin_hash), "updatedAt": now_ts}
+        new_token = self._issue_sync_token(sid, pin_hash)
+        return 200, {"ok": True, "syncId": sid, "hasPin": bool(pin_hash), "updatedAt": now_ts, "syncToken": new_token}
 
-    def sync_set_pin(self, raw_id, current_pin, new_pin, ip: str) -> tuple[int, dict]:
+    def sync_set_pin(self, raw_id, current_pin, new_pin, ip: str, sync_token=None, captcha_token=None, captcha_code=None) -> tuple[int, dict]:
+        if not self._check_bucket(self.sync_rate_buckets, ip, RATE_WINDOW_SEC, SYNC_RATE_MAX_PER_MIN):
+            return 429, {"ok": False, "error": "同步请求过于频繁，请稍后再试"}
         sid = self._normalize_sync_id(raw_id)
         if not sid:
             return 400, {"ok": False, "error": "同步码必须是 4 个英文字母"}
         if self._is_pin_locked_out(ip, sid):
-            return 429, {"ok": False, "error": "验证码错误次数过多，请 10 分钟后再试"}
+            return 429, {"ok": False, "error": "口令错误次数过多，请 10 分钟后再试"}
         norm_new = self._normalize_pin(new_pin)
         if norm_new is None:
-            return 400, {"ok": False, "error": "新验证码长度需为 4–16 位（留空则关闭拦截）"}
+            return 400, {"ok": False, "error": "新口令长度需为 4–16 位（留空则关闭拦截）"}
 
         with self.lock:
             row = self.conn.execute("SELECT pin_hash FROM user_sync WHERE sync_id = ?", (sid,)).fetchone()
+            has_valid_token = bool(row) and self._verify_sync_token(sync_token, sid, row[0])
+            if not has_valid_token:
+                ok_cap, cap_err = self.verify_captcha(captcha_token, captcha_code, ip)
+                if not ok_cap:
+                    return 403, {"ok": False, "needCaptcha": True, "error": cap_err}
             if not row:
                 return 404, {"ok": False, "error": f"同步码 {sid} 不存在"}
             pin_hash = row[0]
             if pin_hash:
                 if not verify_pin(str(current_pin or "").strip(), pin_hash):
                     self._record_pin_failure(ip, sid)
-                    return 403, {"ok": False, "needPin": True, "error": "原验证码错误，无法修改"}
+                    return 403, {"ok": False, "needPin": True, "error": "原口令错误，无法修改"}
                 self._clear_pin_failures(ip, sid)
             next_hash = hash_pin(norm_new) if norm_new else ""
             self.conn.execute("UPDATE user_sync SET pin_hash = ? WHERE sync_id = ?", (next_hash, sid))
             self.conn.commit()
-        return 200, {"ok": True, "syncId": sid, "hasPin": bool(next_hash)}
+        new_token = self._issue_sync_token(sid, next_hash)
+        return 200, {"ok": True, "syncId": sid, "hasPin": bool(next_hash), "syncToken": new_token}
 
 
 def make_handler(store: StatsStore):
@@ -572,6 +772,9 @@ def make_handler(store: StatsStore):
             path = urlparse(self.path).path.rstrip("/") or "/"
             if path in ("/health", "/api/stats/health"):
                 self._send_json(200, {"ok": True, "validIds": len(store.valid_questions)})
+            elif path in ("/captcha", "/api/stats/captcha"):
+                code, res = store.create_captcha(self._client_ip())
+                self._send_json(code, res)
             elif path in ("/", "/summary", "/api/stats", "/api/stats/summary"):
                 self._send_bytes(200, store.get_summary_bytes())
             else:
@@ -603,16 +806,46 @@ def make_handler(store: StatsStore):
                     return
                 self._send_json(200, res)
             elif path in ("/sync/create", "/api/stats/sync/create"):
-                code, res = store.sync_create(data.get("data"), data.get("customId"), data.get("pin"))
+                code, res = store.sync_create(
+                    data.get("data"),
+                    data.get("customId"),
+                    data.get("pin"),
+                    data.get("captchaToken"),
+                    data.get("captchaCode"),
+                    ip,
+                )
                 self._send_json(code, res)
             elif path in ("/sync/pull", "/api/stats/sync/pull"):
-                code, res = store.sync_pull(data.get("syncId"), data.get("pin"), ip)
+                code, res = store.sync_pull(
+                    data.get("syncId"),
+                    data.get("pin"),
+                    ip,
+                    data.get("syncToken"),
+                    data.get("captchaToken"),
+                    data.get("captchaCode"),
+                )
                 self._send_json(code, res)
             elif path in ("/sync/push", "/api/stats/sync/push"):
-                code, res = store.sync_push(data.get("syncId"), data.get("data"), data.get("pin"), ip)
+                code, res = store.sync_push(
+                    data.get("syncId"),
+                    data.get("data"),
+                    data.get("pin"),
+                    ip,
+                    data.get("syncToken"),
+                    data.get("captchaToken"),
+                    data.get("captchaCode"),
+                )
                 self._send_json(code, res)
             elif path in ("/sync/set-pin", "/api/stats/sync/set-pin"):
-                code, res = store.sync_set_pin(data.get("syncId"), data.get("currentPin"), data.get("newPin"), ip)
+                code, res = store.sync_set_pin(
+                    data.get("syncId"),
+                    data.get("currentPin"),
+                    data.get("newPin"),
+                    ip,
+                    data.get("syncToken"),
+                    data.get("captchaToken"),
+                    data.get("captchaCode"),
+                )
                 self._send_json(code, res)
             else:
                 self._send_json(404, {"ok": False, "error": "not found"})

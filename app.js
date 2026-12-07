@@ -61,6 +61,7 @@
       syncId: null, // 4-letter uppercase code, e.g. 'KMPQ'
       syncPin: "", // local cached PIN for auto-sync on this device
       syncHasPin: false,
+      syncToken: "", // 30-day HMAC device token issued after passing human CAPTCHA
       autoSync: true,
       lastSyncedAt: 0,
     };
@@ -129,7 +130,7 @@
     } catch {
       // ignore quota errors
     }
-    if (!_suppressAutoSync && store.syncId && store.autoSync && STATS_API_BASE) {
+    if (!_suppressAutoSync && store.syncId && store.autoSync && store.syncToken && STATS_API_BASE) {
       clearTimeout(_autoSyncTimer);
       _autoSyncTimer = setTimeout(() => {
         pushCloudSync({ silent: true });
@@ -3711,8 +3712,11 @@
     if (!btn || !txt) return;
     if (store.syncId) {
       btn.classList.add("synced");
-      txt.textContent = store.syncHasPin ? `${store.syncId} 🔒` : store.syncId;
-      btn.title = `已绑定同步码 ${store.syncId}${store.syncHasPin ? "（已开启验证码保护）" : ""}`;
+      const suffix = !store.syncToken ? " 🛡" : store.syncHasPin ? " 🔒" : "";
+      txt.textContent = `${store.syncId}${suffix}`;
+      btn.title = !store.syncToken
+        ? `同步码 ${store.syncId}（请点击完成一次人机验证以启用自动同步）`
+        : `已绑定同步码 ${store.syncId}${store.syncHasPin ? "（已开启口令保护）" : ""}`;
     } else {
       btn.classList.remove("synced");
       txt.textContent = "云同步";
@@ -3741,6 +3745,7 @@
       syncId: store.syncId,
       syncPin: store.syncPin,
       syncHasPin: store.syncHasPin,
+      syncToken: store.syncToken,
       autoSync: store.autoSync,
       lastSyncedAt: store.lastSyncedAt,
     };
@@ -3850,7 +3855,33 @@
     return d.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
   }
 
-  async function pushCloudSync({ silent = false } = {}) {
+  async function loadSyncCaptcha(imgId, inputId, stateObj, errEl = null) {
+    const img = document.getElementById(imgId);
+    const input = document.getElementById(inputId);
+    if (!img || !STATS_API_BASE) return;
+    stateObj.token = "";
+    if (input) input.value = "";
+    img.style.opacity = "0.45";
+    try {
+      const resp = await fetch(`${STATS_API_BASE}/captcha?_=${Date.now()}`, { cache: "no-store" });
+      const res = await resp.json();
+      if (resp.ok && res.ok && res.image && res.token) {
+        stateObj.token = res.token;
+        img.src = res.image;
+        img.style.opacity = "1";
+      } else if (errEl) {
+        errEl.textContent = res.error || "人机验证码加载失败，请点击刷新";
+        errEl.classList.remove("hidden");
+      }
+    } catch {
+      if (errEl) {
+        errEl.textContent = "无法获取人机验证码，请检查网络后点击刷新";
+        errEl.classList.remove("hidden");
+      }
+    }
+  }
+
+  async function pushCloudSync({ silent = false, captchaToken = "", captchaCode = "" } = {}) {
     if (!STATS_API_BASE || !store.syncId) return { ok: false, error: "未绑定同步码" };
     try {
       const resp = await fetch(`${STATS_API_BASE}/sync/push`, {
@@ -3859,16 +3890,27 @@
         body: JSON.stringify({
           syncId: store.syncId,
           pin: store.syncPin || "",
+          syncToken: store.syncToken || "",
+          captchaToken: captchaToken || "",
+          captchaCode: captchaCode || "",
           data: buildSyncPayload(),
         }),
       });
       const res = await resp.json();
       if (!resp.ok || !res.ok) {
+        if (res && res.needCaptcha) {
+          store.syncToken = "";
+          _suppressAutoSync = true;
+          saveState();
+          _suppressAutoSync = false;
+          updateSyncBadge();
+        }
         if (!silent) showToast(res.error || "云端上传失败");
         return res;
       }
       store.lastSyncedAt = res.updatedAt || Math.floor(Date.now() / 1000);
       store.syncHasPin = Boolean(res.hasPin);
+      if (res.syncToken) store.syncToken = res.syncToken;
       _suppressAutoSync = true;
       saveState();
       _suppressAutoSync = false;
@@ -3881,22 +3923,40 @@
     }
   }
 
-  async function pullCloudSync(syncId, pin, { overwrite = false, silent = false, pushBackAfterMerge = true } = {}) {
+  async function pullCloudSync(
+    syncId,
+    pin,
+    { overwrite = false, silent = false, pushBackAfterMerge = true, captchaToken = "", captchaCode = "" } = {}
+  ) {
     if (!STATS_API_BASE) return { ok: false, error: "当前为离线模式" };
     try {
       const resp = await fetch(`${STATS_API_BASE}/sync/pull`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ syncId, pin: pin || "" }),
+        body: JSON.stringify({
+          syncId,
+          pin: pin || "",
+          syncToken: store.syncId === syncId ? store.syncToken || "" : "",
+          captchaToken: captchaToken || "",
+          captchaCode: captchaCode || "",
+        }),
       });
       const res = await resp.json();
       if (!resp.ok || !res.ok) {
+        if (res && res.needCaptcha && store.syncId === syncId) {
+          store.syncToken = "";
+          _suppressAutoSync = true;
+          saveState();
+          _suppressAutoSync = false;
+          updateSyncBadge();
+        }
         if (!silent) showToast(res.error || "拉取失败");
         return res;
       }
       store.syncId = res.syncId;
       store.syncPin = pin || "";
       store.syncHasPin = Boolean(res.hasPin);
+      if (res.syncToken) store.syncToken = res.syncToken;
       store.lastSyncedAt = res.updatedAt || Math.floor(Date.now() / 1000);
       mergeRemoteStoreData(res.data || {}, overwrite);
 
@@ -3922,7 +3982,7 @@
         "☁️ 云端同步（4位字母同步码）",
         `<div class="sync-section">
            <h4>当前为本地离线打开模式</h4>
-           <p class="sync-hint">离线双击 HTML 无法直接联网同步。在线访问 <strong>https://mayuan.五舍没有阿姨聊天群.xyz/</strong> 即可使用 4 位英文字母同步码（支持验证码保护）在电脑与手机间实时同步进度；离线状态下请使用首页底部的「导出/导入 JSON」。</p>
+           <p class="sync-hint">离线双击 HTML 无法直接联网同步。在线访问 <strong>https://mayuan.五舍没有阿姨聊天群.xyz/</strong> 即可使用 4 位英文字母同步码（支持人机验证与口令保护）在电脑与手机间实时同步进度；离线状态下请使用首页底部的「导出/导入 JSON」。</p>
          </div>`,
         [{ text: "知道了", cls: "btn-primary" }]
       );
@@ -3931,6 +3991,8 @@
 
     if (store.syncId) {
       const spaced = store.syncId.split("").join(" ");
+      const needHumanVerify = !store.syncToken;
+      const boundCaptchaState = { token: "" };
       openModal(
         "☁️ 云端进度同步",
         `
@@ -3940,10 +4002,27 @@
               <div class="sync-code-big">${escHtml(spaced)}</div>
             </div>
             <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px;">
-              <span class="tag ${store.syncHasPin ? "tag-judge" : "tag-warning"}">${store.syncHasPin ? "🔒 已开启验证码拦截" : "🔓 尚未设置验证码"}</span>
+              <span class="tag ${store.syncHasPin ? "tag-judge" : "tag-warning"}">${store.syncHasPin ? "🔒 已开启口令拦截" : "🔓 尚未设置口令"}</span>
               <button class="btn btn-sm" id="syncCopyBtn">📋 复制同步码</button>
             </div>
           </div>
+
+          ${
+            needHumanVerify
+              ? `
+                <div class="sync-section" style="border-color:var(--primary);background:var(--primary-soft);">
+                  <h4>🛡 完成一次人机验证（启用 30 天免打扰自动同步）</h4>
+                  <p class="sync-hint">为防止恶意脚本攻击数据库，本设备需先通过一次图形验证码校验；通过后 30 天内自动同步无需再输。</p>
+                  <div class="captcha-box">
+                    <img id="syncBoundCaptchaImg" class="captcha-img" alt="图形验证码" title="点击换一张" />
+                    <button type="button" class="btn btn-sm captcha-refresh-btn" id="syncBoundCaptchaRefresh" title="换一张">↻</button>
+                    <input type="text" class="sync-input code-box" id="syncBoundCaptchaInput" placeholder="输入4位字符" maxlength="4" autocomplete="off" />
+                  </div>
+                  <div class="sync-err hidden" id="syncBoundCaptchaErr"></div>
+                </div>
+              `
+              : ""
+          }
 
           <div class="sync-section">
             <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
@@ -3961,28 +4040,58 @@
           </div>
 
           <div class="sync-section">
-            <h4>🔒 验证码拦截保护（防他人误拉取或覆盖）</h4>
+            <h4>🔒 口令拦截保护（防他人误拉取或覆盖）</h4>
             <p class="sync-hint">
               ${
                 store.syncHasPin
-                  ? "已开启拦截：任何设备拉取或上传你的同步码都必须验证口令（输错 6 次自动锁定 10 分钟）。留空新验证码点击保存可关闭。"
-                  : "强烈建议为你的专属 4 位同步码设置 4–16 位验证码，防止他人猜中同步码读写你的进度。"
+                  ? "已开启拦截：任何设备拉取或上传你的同步码都必须验证口令（输错 6 次自动锁定 10 分钟）。留空新口令点击保存可关闭。"
+                  : "强烈建议为你的专属 4 位同步码设置 4–16 位口令，防止他人猜中同步码读写你的进度。"
               }
             </p>
             <div class="sync-input-row">
               ${
                 store.syncHasPin
-                  ? `<input type="password" class="sync-input" id="syncCurPinInput" placeholder="当前验证码" value="${escHtml(store.syncPin || "")}" />`
+                  ? `<input type="password" class="sync-input" id="syncCurPinInput" placeholder="当前口令" value="${escHtml(store.syncPin || "")}" />`
                   : ""
               }
-              <input type="password" class="sync-input" id="syncNewPinInput" placeholder="${store.syncHasPin ? "新验证码（4-16位，留空则关闭）" : "设置验证码（4-16位数字或字母）"}" maxlength="16" />
-              <button class="btn btn-primary btn-sm" id="syncSavePinBtn">保存验证码</button>
+              <input type="password" class="sync-input" id="syncNewPinInput" placeholder="${store.syncHasPin ? "新口令（4-16位，留空则关闭）" : "设置口令（4-16位数字或字母）"}" maxlength="16" />
+              <button class="btn btn-primary btn-sm" id="syncSavePinBtn">保存口令</button>
             </div>
             <div class="sync-err hidden" id="syncPinErr"></div>
           </div>
         `,
         [{ text: "关闭" }]
       );
+
+      const getBoundCaptcha = () => {
+        if (!needHumanVerify) return { ok: true, token: "", code: "" };
+        const errEl = document.getElementById("syncBoundCaptchaErr");
+        const code = (document.getElementById("syncBoundCaptchaInput").value || "").trim().toUpperCase();
+        errEl.classList.add("hidden");
+        if (!boundCaptchaState.token || code.length !== 4) {
+          errEl.textContent = "请先输入上方 4 位图形人机验证码";
+          errEl.classList.remove("hidden");
+          document.getElementById("syncBoundCaptchaInput").focus();
+          return { ok: false, token: "", code: "" };
+        }
+        return { ok: true, token: boundCaptchaState.token, code };
+      };
+
+      const refreshBoundCaptcha = () => {
+        if (!needHumanVerify) return;
+        loadSyncCaptcha(
+          "syncBoundCaptchaImg",
+          "syncBoundCaptchaInput",
+          boundCaptchaState,
+          document.getElementById("syncBoundCaptchaErr")
+        );
+      };
+
+      if (needHumanVerify) {
+        refreshBoundCaptcha();
+        document.getElementById("syncBoundCaptchaImg").addEventListener("click", refreshBoundCaptcha);
+        document.getElementById("syncBoundCaptchaRefresh").addEventListener("click", refreshBoundCaptcha);
+      }
 
       document.getElementById("syncCopyBtn").addEventListener("click", () => {
         if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -3999,17 +4108,49 @@
         showToast(store.autoSync ? "已开启自动云端同步" : "已关闭自动同步，可随时手动上传");
       });
       document.getElementById("syncPushNowBtn").addEventListener("click", async () => {
-        const res = await pushCloudSync({ silent: false });
-        if (res && res.ok) openSyncModal();
+        const cap = getBoundCaptcha();
+        if (!cap.ok) return;
+        const res = await pushCloudSync({ silent: false, captchaToken: cap.token, captchaCode: cap.code });
+        if (res && res.ok) {
+          openSyncModal();
+        } else if (res && res.needCaptcha) {
+          if (needHumanVerify) {
+            const errEl = document.getElementById("syncBoundCaptchaErr");
+            errEl.textContent = res.error || "图形验证码错误，请重试";
+            errEl.classList.remove("hidden");
+            refreshBoundCaptcha();
+          } else {
+            openSyncModal();
+          }
+        }
       });
       document.getElementById("syncPullMergeBtn").addEventListener("click", async () => {
-        const res = await pullCloudSync(store.syncId, store.syncPin, { overwrite: false, silent: false });
-        if (res && res.ok) openSyncModal();
+        const cap = getBoundCaptcha();
+        if (!cap.ok) return;
+        const res = await pullCloudSync(store.syncId, store.syncPin, {
+          overwrite: false,
+          silent: false,
+          captchaToken: cap.token,
+          captchaCode: cap.code,
+        });
+        if (res && res.ok) {
+          openSyncModal();
+        } else if (res && res.needCaptcha) {
+          if (needHumanVerify) {
+            const errEl = document.getElementById("syncBoundCaptchaErr");
+            errEl.textContent = res.error || "图形验证码错误，请重试";
+            errEl.classList.remove("hidden");
+            refreshBoundCaptcha();
+          } else {
+            openSyncModal();
+          }
+        }
       });
       document.getElementById("syncUnbindBtn").addEventListener("click", () => {
         store.syncId = null;
         store.syncPin = "";
         store.syncHasPin = false;
+        store.syncToken = "";
         _suppressAutoSync = true;
         saveState();
         _suppressAutoSync = false;
@@ -4024,25 +4165,48 @@
         const newPin = document.getElementById("syncNewPinInput").value.trim();
         const curPin = curEl ? curEl.value.trim() : store.syncPin || "";
         errEl.classList.add("hidden");
+        const cap = getBoundCaptcha();
+        if (!cap.ok) return;
         try {
           const resp = await fetch(`${STATS_API_BASE}/sync/set-pin`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ syncId: store.syncId, currentPin: curPin, newPin }),
+            body: JSON.stringify({
+              syncId: store.syncId,
+              currentPin: curPin,
+              newPin,
+              syncToken: store.syncToken || "",
+              captchaToken: cap.token,
+              captchaCode: cap.code,
+            }),
           });
           const res = await resp.json();
           if (!resp.ok || !res.ok) {
+            if (res && res.needCaptcha) {
+              store.syncToken = "";
+              _suppressAutoSync = true;
+              saveState();
+              _suppressAutoSync = false;
+              updateSyncBadge();
+              if (!needHumanVerify) {
+                showToast(res.error || "请先完成一次人机验证");
+                openSyncModal();
+                return;
+              }
+              refreshBoundCaptcha();
+            }
             errEl.textContent = res.error || "修改失败";
             errEl.classList.remove("hidden");
             return;
           }
           store.syncPin = newPin;
           store.syncHasPin = Boolean(res.hasPin);
+          if (res.syncToken) store.syncToken = res.syncToken;
           _suppressAutoSync = true;
           saveState();
           _suppressAutoSync = false;
           updateSyncBadge();
-          showToast(res.hasPin ? "🔒 已开启验证码拦截保护 ✓" : "🔓 已关闭验证码保护");
+          showToast(res.hasPin ? "🔒 已开启口令拦截保护 ✓" : "🔓 已关闭口令保护");
           openSyncModal();
         } catch {
           errEl.textContent = "网络异常，请稍后再试";
@@ -4052,16 +4216,28 @@
       return;
     }
 
-    // Unbound state: Create new 4-letter ID OR Bind/Pull existing 4-letter ID
+    // Unbound state: Human CAPTCHA + Bind/Pull existing 4-letter ID OR Create new 4-letter ID
+    const unboundCaptchaState = { token: "" };
     openModal(
       "☁️ 云端同步（4位字母）",
       `
         <div class="sync-section">
+          <h4>🛡 人机图形验证（防恶意刷库）</h4>
+          <p class="sync-hint">绑定或生成同步码前需输入下方 4 位图形字符（不区分大小写，点击图片可刷新）；验证通过后本设备 30 天内自动同步免验证。</p>
+          <div class="captcha-box">
+            <img id="syncCaptchaImg" class="captcha-img" alt="图形验证码" title="点击换一张" />
+            <button type="button" class="btn btn-sm captcha-refresh-btn" id="syncCaptchaRefresh" title="换一张">↻</button>
+            <input type="text" class="sync-input code-box" id="syncCaptchaInput" placeholder="输入4位字符" maxlength="4" autocomplete="off" />
+          </div>
+          <div class="sync-err hidden" id="syncCaptchaErr"></div>
+        </div>
+
+        <div class="sync-section">
           <h4>📥 已有 4 位同步码</h4>
-          <p class="sync-hint">输入 4 位英文字母同步码即可跨设备同步进度；如已设验证码需同时填写。</p>
+          <p class="sync-hint">输入 4 位英文字母同步码即可跨设备同步进度；如已设口令需同时填写。</p>
           <div class="sync-input-row">
             <input type="text" class="sync-input code-box" id="syncPullIdInput" placeholder="4位字母如 ABCD" maxlength="4" autocomplete="off" />
-            <input type="password" class="sync-input" id="syncPullPinInput" placeholder="验证码（未设可留空）" maxlength="16" />
+            <input type="password" class="sync-input" id="syncPullPinInput" placeholder="口令（未设可留空）" maxlength="16" />
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn btn-primary btn-sm" id="syncBindMergeBtn">🔄 绑定并合并</button>
@@ -4072,10 +4248,10 @@
 
         <div class="sync-section">
           <h4>✨ 生成新 4 位同步码</h4>
-          <p class="sync-hint">留空自动随机生成，也可自定义 4 个字母；建议顺手设置 4–16 位验证码拦截保护。</p>
+          <p class="sync-hint">留空自动随机生成，也可自定义 4 个字母；建议顺手设置 4–16 位口令拦截保护。</p>
           <div class="sync-input-row">
             <input type="text" class="sync-input code-box" id="syncCreateIdInput" placeholder="留空自动生成" maxlength="4" autocomplete="off" />
-            <input type="password" class="sync-input" id="syncCreatePinInput" placeholder="验证码（4-16位，可选）" maxlength="16" />
+            <input type="password" class="sync-input" id="syncCreatePinInput" placeholder="口令（4-16位，可选）" maxlength="16" />
           </div>
           <div style="display:flex;">
             <button class="btn btn-soft btn-sm" id="syncCreateBtn">☁️ 生成同步码并上传</button>
@@ -4086,9 +4262,36 @@
       [{ text: "关闭" }]
     );
 
+    const refreshUnboundCaptcha = () => {
+      loadSyncCaptcha(
+        "syncCaptchaImg",
+        "syncCaptchaInput",
+        unboundCaptchaState,
+        document.getElementById("syncCaptchaErr")
+      );
+    };
+    refreshUnboundCaptcha();
+    document.getElementById("syncCaptchaImg").addEventListener("click", refreshUnboundCaptcha);
+    document.getElementById("syncCaptchaRefresh").addEventListener("click", refreshUnboundCaptcha);
+
+    const readUnboundCaptcha = () => {
+      const capErr = document.getElementById("syncCaptchaErr");
+      capErr.classList.add("hidden");
+      const code = (document.getElementById("syncCaptchaInput").value || "").trim().toUpperCase();
+      if (!unboundCaptchaState.token || code.length !== 4) {
+        capErr.textContent = "请先输入上方 4 位图形人机验证码";
+        capErr.classList.remove("hidden");
+        document.getElementById("syncCaptchaInput").focus();
+        return null;
+      }
+      return { token: unboundCaptchaState.token, code };
+    };
+
     const handleBind = async (overwrite) => {
       const errEl = document.getElementById("syncPullErr");
       errEl.classList.add("hidden");
+      const cap = readUnboundCaptcha();
+      if (!cap) return;
       const rawId = document.getElementById("syncPullIdInput").value.trim().toUpperCase();
       const pin = document.getElementById("syncPullPinInput").value.trim();
       if (!/^[A-Z]{4}$/.test(rawId)) {
@@ -4096,10 +4299,16 @@
         errEl.classList.remove("hidden");
         return;
       }
-      const res = await pullCloudSync(rawId, pin, { overwrite, silent: true });
+      const res = await pullCloudSync(rawId, pin, {
+        overwrite,
+        silent: true,
+        captchaToken: cap.token,
+        captchaCode: cap.code,
+      });
       if (!res || !res.ok) {
         errEl.textContent = (res && res.error) || "同步失败";
         errEl.classList.remove("hidden");
+        refreshUnboundCaptcha();
         return;
       }
       showToast(`☁️ 已绑定 ${res.syncId} 并完成${overwrite ? "覆盖" : "合并"}同步 ✓`);
@@ -4112,6 +4321,8 @@
     document.getElementById("syncCreateBtn").addEventListener("click", async () => {
       const errEl = document.getElementById("syncCreateErr");
       errEl.classList.add("hidden");
+      const cap = readUnboundCaptcha();
+      if (!cap) return;
       const customId = document.getElementById("syncCreateIdInput").value.trim().toUpperCase();
       const pin = document.getElementById("syncCreatePinInput").value.trim();
       if (customId && !/^[A-Z]{4}$/.test(customId)) {
@@ -4120,7 +4331,7 @@
         return;
       }
       if (pin && (pin.length < 4 || pin.length > 16)) {
-        errEl.textContent = "验证码长度需为 4–16 位（或留空不设）";
+        errEl.textContent = "口令长度需为 4–16 位（或留空不设）";
         errEl.classList.remove("hidden");
         return;
       }
@@ -4128,17 +4339,25 @@
         const resp = await fetch(`${STATS_API_BASE}/sync/create`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ customId: customId || null, pin, data: buildSyncPayload() }),
+          body: JSON.stringify({
+            customId: customId || null,
+            pin,
+            captchaToken: cap.token,
+            captchaCode: cap.code,
+            data: buildSyncPayload(),
+          }),
         });
         const res = await resp.json();
         if (!resp.ok || !res.ok) {
           errEl.textContent = res.error || "生成失败";
           errEl.classList.remove("hidden");
+          refreshUnboundCaptcha();
           return;
         }
         store.syncId = res.syncId;
         store.syncPin = pin;
         store.syncHasPin = Boolean(res.hasPin);
+        if (res.syncToken) store.syncToken = res.syncToken;
         store.lastSyncedAt = res.updatedAt || Math.floor(Date.now() / 1000);
         _suppressAutoSync = true;
         saveState();
@@ -4150,6 +4369,7 @@
       } catch {
         errEl.textContent = "网络异常，请稍后再试";
         errEl.classList.remove("hidden");
+        refreshUnboundCaptcha();
       }
     });
   }
@@ -4194,7 +4414,7 @@
     document.addEventListener("keydown", handleKeyDown);
     renderHome();
     fetchRemoteStats(true);
-    if (store.syncId && store.autoSync && STATS_API_BASE) {
+    if (store.syncId && store.autoSync && store.syncToken && STATS_API_BASE) {
       pullCloudSync(store.syncId, store.syncPin, { overwrite: false, silent: true, pushBackAfterMerge: false });
     }
   }

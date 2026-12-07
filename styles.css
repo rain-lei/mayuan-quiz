@@ -2216,6 +2216,35 @@ kbd {
   font-weight: 500;
 }
 
+.captcha-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.captcha-img {
+  width: 136px;
+  height: 44px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: #f8f5ef;
+  cursor: pointer;
+  flex-shrink: 0;
+  display: block;
+}
+
+.captcha-img:hover {
+  border-color: var(--primary);
+}
+
+.captcha-refresh-btn {
+  width: 36px;
+  height: 44px;
+  padding: 0;
+  flex-shrink: 0;
+  flex: 0 0 36px !important;
+}
+
 /* ================= RESPONSIVE ================= */
 @media (max-width: 1020px) {
   .topic-grid {
@@ -2530,6 +2559,10 @@ kbd {
     min-height: 40px;
     font-size: 14px;
   }
+  .captcha-box { flex-direction: row; flex-wrap: nowrap; }
+  .captcha-box .sync-input { min-width: 0; flex: 1; }
+  .captcha-img { width: 118px; height: 40px; }
+  .captcha-refresh-btn { height: 40px; }
   .sync-section .btn {
     min-height: 38px;
     flex: 1;
