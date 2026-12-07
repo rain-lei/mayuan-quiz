@@ -48,6 +48,7 @@ KF2026_QUOTA_LIMITS = {"single": 20, "multiple": 10, "judge": 10}
 KF2026_QUOTA_TOTAL = 40
 # 2026-12-08 08:10:00 Asia/Shanghai (UTC+8) = 1796688600
 KF2026_OPEN_AT = int(os.environ.get("KF2026_OPEN_AT", "1796688600"))
+KF2026_ADMIN_KEY = os.environ.get("KF2026_ADMIN_KEY", "").strip()
 VALID_CHAPTERS = {"", "导论", "第一章", "第二章", "第三章", "第四章", "第五章", "第六章", "第七章"}
 VALID_KF_CARD_TYPES = {"single", "multiple", "judge"}
 
@@ -369,6 +370,24 @@ class StatsStore:
                     quota_sec TEXT NOT NULL,
                     created_at INTEGER NOT NULL,
                     PRIMARY KEY (actor_id, item_id)
+                );
+                CREATE TABLE IF NOT EXISTS kf2026_commits (
+                    rev INTEGER PRIMARY KEY AUTOINCREMENT,
+                    commit_hash TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    actor_id TEXT NOT NULL,
+                    ip_hash TEXT NOT NULL DEFAULT '',
+                    summary TEXT NOT NULL,
+                    diff_json TEXT NOT NULL,
+                    snapshot_json TEXT NOT NULL,
+                    reverted INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS kf2026_banned (
+                    target TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL
                 );
                 """
             )
@@ -890,6 +909,98 @@ class StatsStore:
     def _sec_label(sec: str) -> str:
         return {"single": "单选题", "multiple": "多选题", "judge": "判断题"}.get(sec, "单选题")
 
+    def _ip_hash(self, ip: str) -> str:
+        raw = f"{self.hmac_key.decode('ascii')}:ip:{ip or ''}".encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()[:12]
+
+    def _is_kf_banned_unlocked(self, actor_id: str, ip_hash: str) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM kf2026_banned WHERE target = ? OR (target = ? AND ? != '') LIMIT 1",
+            (actor_id, ip_hash, ip_hash),
+        ).fetchone()
+        return bool(row)
+
+    def _capture_kf_snapshot_unlocked(self) -> str:
+        existing = [
+            list(r)
+            for r in self.conn.execute("SELECT q_id, freq, last_at FROM kf2026_existing ORDER BY q_id")
+        ]
+        cards = [
+            list(r)
+            for r in self.conn.execute(
+                "SELECT card_id, title, stem, answer_text, explanation, chapter, q_type, freq, created_at, last_at FROM kf2026_cards ORDER BY card_id"
+            )
+        ]
+        votes = [
+            list(r)
+            for r in self.conn.execute("SELECT actor_id, item_id, quota_sec, created_at FROM kf2026_votes ORDER BY actor_id, item_id")
+        ]
+        return json.dumps({"existing": existing, "cards": cards, "votes": votes}, ensure_ascii=False, separators=(",", ":"))
+
+    def _record_kf_commit_unlocked(
+        self, action: str, actor_id: str, ip_hash: str, summary: str, diff_obj: dict, now_ts: int
+    ) -> tuple[int, str]:
+        prev_row = self.conn.execute("SELECT commit_hash FROM kf2026_commits ORDER BY rev DESC LIMIT 1").fetchone()
+        prev_hash = prev_row[0] if prev_row else "00000000"
+        diff_str = json.dumps(diff_obj, ensure_ascii=False, separators=(",", ":"))
+        chash = hashlib.sha256(f"{prev_hash}|{action}|{actor_id}|{now_ts}|{diff_str}".encode("utf-8")).hexdigest()[:8]
+        snap_str = self._capture_kf_snapshot_unlocked()
+        cur = self.conn.execute(
+            """
+            INSERT INTO kf2026_commits (commit_hash, action, actor_id, ip_hash, summary, diff_json, snapshot_json, reverted, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+            """,
+            (chash, action, actor_id, ip_hash, summary, diff_str, snap_str, now_ts),
+        )
+        return int(cur.lastrowid), chash
+
+    def _verify_admin_key(self, raw_key, ip: str) -> tuple[bool, int, str]:
+        expected = os.environ.get("KF2026_ADMIN_KEY", KF2026_ADMIN_KEY).strip()
+        if not expected:
+            return False, 503, "服务端尚未配置管理口令（KF2026_ADMIN_KEY）"
+        if ip and self._is_pin_locked_out(ip, "__KF_ADMIN__"):
+            return False, 429, "管理口令错误次数过多，请 10 分钟后再试"
+        candidate = str(raw_key or "").strip()
+        if not candidate or not secrets.compare_digest(candidate, expected):
+            if ip:
+                self._record_pin_failure(ip, "__KF_ADMIN__")
+            return False, 403, "管理口令错误"
+        if ip:
+            self._clear_pin_failures(ip, "__KF_ADMIN__")
+        return True, 200, ""
+
+    def _apply_revert_diff_unlocked(self, actor_id: str, diff_obj: dict) -> int:
+        """Surgically undo a single commit's diff without touching later commits. Returns affected item count."""
+        affected = 0
+        for qid in diff_obj.get("existingAdded", []):
+            self.conn.execute("DELETE FROM kf2026_votes WHERE actor_id = ? AND item_id = ?", (actor_id, qid))
+            row = self.conn.execute("SELECT freq FROM kf2026_existing WHERE q_id = ?", (qid,)).fetchone()
+            if row:
+                if row[0] <= 1:
+                    self.conn.execute("DELETE FROM kf2026_existing WHERE q_id = ?", (qid,))
+                else:
+                    self.conn.execute("UPDATE kf2026_existing SET freq = freq - 1 WHERE q_id = ?", (qid,))
+                affected += 1
+        created_cid = diff_obj.get("cardCreated")
+        if created_cid:
+            self.conn.execute("DELETE FROM kf2026_votes WHERE item_id = ?", (created_cid,))
+            cur = self.conn.execute("DELETE FROM kf2026_cards WHERE card_id = ?", (created_cid,))
+            self.kf2026_card_types.pop(created_cid, None)
+            if cur.rowcount:
+                affected += 1
+        upvoted_cid = diff_obj.get("cardUpvoted")
+        if upvoted_cid:
+            self.conn.execute("DELETE FROM kf2026_votes WHERE actor_id = ? AND item_id = ?", (actor_id, upvoted_cid))
+            row = self.conn.execute("SELECT freq FROM kf2026_cards WHERE card_id = ?", (upvoted_cid,)).fetchone()
+            if row:
+                if row[0] <= 1:
+                    self.conn.execute("DELETE FROM kf2026_cards WHERE card_id = ?", (upvoted_cid,))
+                    self.kf2026_card_types.pop(upvoted_cid, None)
+                else:
+                    self.conn.execute("UPDATE kf2026_cards SET freq = freq - 1 WHERE card_id = ?", (upvoted_cid,))
+                affected += 1
+        return affected
+
     def _get_actor_quota_unlocked(self, actor_id: str | None) -> dict:
         used = {"single": 0, "multiple": 0, "judge": 0}
         my_ids: list[str] = []
@@ -943,12 +1054,14 @@ class StatsStore:
                 }
             )
             total_reports += freq
+        commit_count = self.conn.execute("SELECT COUNT(*) FROM kf2026_commits").fetchone()[0]
         return {
             "ok": True,
             "existing": existing,
             "cards": cards,
             "totalItems": len(existing) + len(cards),
             "totalReports": total_reports,
+            "commitCount": commit_count,
             "limits": {**KF2026_QUOTA_LIMITS, "total": KF2026_QUOTA_TOTAL},
             "openAt": KF2026_OPEN_AT,
             "serverNow": int(time.time()),
@@ -1009,7 +1122,10 @@ class StatsStore:
             return 429, {"ok": False, "error": "本小时导入次数已达上限，请稍后再试"}
 
         now_ts = int(time.time())
+        ip_h = self._ip_hash(ip)
         with self.lock:
+            if self._is_kf_banned_unlocked(actor_id, ip_h):
+                return 403, {"ok": False, "error": "当前账号或网络因异常提交已被限制导入"}
             quota = self._get_actor_quota_unlocked(actor_id)
             already = set(quota["myIds"])
             to_add = [qid for qid in uniq_ids if qid not in already]
@@ -1055,7 +1171,25 @@ class StatsStore:
                     """,
                     (qid, now_ts),
                 )
+            commit_rev = 0
+            commit_hash = ""
             if to_add:
+                parts = []
+                if add_counts["single"]:
+                    parts.append(f"单选{add_counts['single']}")
+                if add_counts["multiple"]:
+                    parts.append(f"多选{add_counts['multiple']}")
+                if add_counts["judge"]:
+                    parts.append(f"判断{add_counts['judge']}")
+                c_summary = f"导入已有真题 {len(to_add)} 题（{'/'.join(parts)}）"
+                commit_rev, commit_hash = self._record_kf_commit_unlocked(
+                    "import_existing",
+                    actor_id,
+                    ip_h,
+                    c_summary,
+                    {"existingAdded": to_add},
+                    now_ts,
+                )
                 self.conn.commit()
                 self._kf2026_cache = None
             summary = self._build_kf2026_dict_unlocked()
@@ -1064,6 +1198,8 @@ class StatsStore:
             "ok": True,
             "imported": len(to_add),
             "skippedDuplicate": skipped,
+            "commitRev": commit_rev,
+            "commitHash": commit_hash,
             "kfToken": next_token,
             "myQuota": new_quota,
             "summary": summary,
@@ -1100,7 +1236,10 @@ class StatsStore:
 
         norm_target = self._norm_stem_key(clean_stem)
         now_ts = int(time.time())
+        ip_h = self._ip_hash(ip)
         with self.lock:
+            if self._is_kf_banned_unlocked(actor_id, ip_h):
+                return 403, {"ok": False, "error": "当前账号或网络因异常提交已被限制导入"}
             quota = self._get_actor_quota_unlocked(actor_id)
             already = set(quota["myIds"])
 
@@ -1141,6 +1280,14 @@ class StatsStore:
                     "UPDATE kf2026_cards SET freq = freq + 1, last_at = ? WHERE card_id = ?",
                     (now_ts, dup_cid),
                 )
+                commit_rev, commit_hash = self._record_kf_commit_unlocked(
+                    "upvote",
+                    actor_id,
+                    ip_h,
+                    f"同题卡片考频 +1：{clean_title[:28]}",
+                    {"cardUpvoted": dup_cid},
+                    now_ts,
+                )
                 self.conn.commit()
                 self._kf2026_cache = None
                 summary = self._build_kf2026_dict_unlocked()
@@ -1149,6 +1296,8 @@ class StatsStore:
                     "merged": True,
                     "incremented": True,
                     "cardId": dup_cid,
+                    "commitRev": commit_rev,
+                    "commitHash": commit_hash,
                     "kfToken": next_token,
                     "myQuota": self._get_actor_quota_unlocked(actor_id),
                     "summary": summary,
@@ -1189,6 +1338,14 @@ class StatsStore:
                 "INSERT INTO kf2026_votes (actor_id, item_id, quota_sec, created_at) VALUES (?, ?, ?, ?)",
                 (actor_id, cid, clean_qtype, now_ts),
             )
+            commit_rev, commit_hash = self._record_kf_commit_unlocked(
+                "create_card",
+                actor_id,
+                ip_h,
+                f"新增知识卡片（{self._sec_label(clean_qtype)}）：{clean_title[:32]}",
+                {"cardCreated": cid, "title": clean_title, "qType": clean_qtype},
+                now_ts,
+            )
             self.conn.commit()
             self.kf2026_card_types[cid] = clean_qtype
             self._kf2026_cache = None
@@ -1198,6 +1355,8 @@ class StatsStore:
             "ok": True,
             "merged": False,
             "cardId": cid,
+            "commitRev": commit_rev,
+            "commitHash": commit_hash,
             "kfToken": next_token,
             "myQuota": new_quota,
             "summary": summary,
@@ -1222,7 +1381,10 @@ class StatsStore:
 
         qsec = self.question_quota_sec.get(iid, "single") if is_existing else self.kf2026_card_types.get(iid, "single")
         now_ts = int(time.time())
+        ip_h = self._ip_hash(ip)
         with self.lock:
+            if self._is_kf_banned_unlocked(actor_id, ip_h):
+                return 403, {"ok": False, "error": "当前账号或网络因异常提交已被限制导入"}
             quota = self._get_actor_quota_unlocked(actor_id)
             if iid in set(quota["myIds"]):
                 summary = self._build_kf2026_dict_unlocked()
@@ -1265,11 +1427,16 @@ class StatsStore:
                     """,
                     (iid, now_ts),
                 )
+                diff_obj = {"existingAdded": [iid]}
+                c_sum = f"考频 +1（已有题 {iid}）"
             else:
                 self.conn.execute(
                     "UPDATE kf2026_cards SET freq = freq + 1, last_at = ? WHERE card_id = ?",
                     (now_ts, iid),
                 )
+                diff_obj = {"cardUpvoted": iid}
+                c_sum = f"考频 +1（知识卡片 {iid}）"
+            commit_rev, commit_hash = self._record_kf_commit_unlocked("upvote", actor_id, ip_h, c_sum, diff_obj, now_ts)
             self.conn.commit()
             self._kf2026_cache = None
             summary = self._build_kf2026_dict_unlocked()
@@ -1278,8 +1445,214 @@ class StatsStore:
             "ok": True,
             "id": iid,
             "incremented": True,
+            "commitRev": commit_rev,
+            "commitHash": commit_hash,
             "kfToken": next_token,
             "myQuota": new_quota,
+            "summary": summary,
+        }
+
+    # ================= GIT-LIKE COMMIT LOG & ADMIN ROLLBACK =================
+    def get_kf2026_commits_bytes(self, limit: int = 80) -> bytes:
+        with self.lock:
+            rows = self.conn.execute(
+                """
+                SELECT rev, commit_hash, action, actor_id, ip_hash, summary, diff_json, reverted, created_at
+                FROM kf2026_commits
+                ORDER BY rev DESC
+                LIMIT ?
+                """,
+                (max(1, min(200, limit)),),
+            ).fetchall()
+            total = self.conn.execute("SELECT COUNT(*) FROM kf2026_commits").fetchone()[0]
+            banned_cnt = self.conn.execute("SELECT COUNT(*) FROM kf2026_banned").fetchone()[0]
+        commits = []
+        for rev, chash, action, actor_id, ip_h, summary, diff_str, reverted, created_at in rows:
+            try:
+                diff = json.loads(diff_str)
+            except Exception:
+                diff = {}
+            commits.append(
+                {
+                    "rev": rev,
+                    "hash": chash,
+                    "action": action,
+                    "actorId": actor_id,
+                    "actorShort": actor_id[:6] if actor_id else "admin",
+                    "ipShort": ip_h[:6] if ip_h else "",
+                    "summary": summary,
+                    "diff": diff,
+                    "reverted": bool(reverted),
+                    "createdAt": created_at,
+                }
+            )
+        payload = {"ok": True, "commits": commits, "totalCommits": total, "bannedCount": banned_cnt}
+        return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+    def kf2026_admin_verify(self, admin_key, ip: str) -> tuple[int, dict]:
+        ok, code, err = self._verify_admin_key(admin_key, ip)
+        if not ok:
+            return code, {"ok": False, "error": err}
+        return 200, {"ok": True}
+
+    def kf2026_admin_revert(self, admin_key, rev, ip: str) -> tuple[int, dict]:
+        ok, code, err = self._verify_admin_key(admin_key, ip)
+        if not ok:
+            return code, {"ok": False, "error": err}
+        try:
+            target_rev = int(rev)
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error": "无效的版本号"}
+        now_ts = int(time.time())
+        ip_h = self._ip_hash(ip)
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT commit_hash, action, actor_id, diff_json, reverted FROM kf2026_commits WHERE rev = ?",
+                (target_rev,),
+            ).fetchone()
+            if not row:
+                return 404, {"ok": False, "error": f"提交 #{target_rev} 不存在"}
+            chash, action, orig_actor, diff_str, already_rev = row
+            if action not in ("import_existing", "create_card", "upvote"):
+                return 400, {"ok": False, "error": "该提交为管理记录，请使用「回滚到此版本」"}
+            if already_rev:
+                return 400, {"ok": False, "error": f"提交 #{target_rev} 已经被撤销过了"}
+            try:
+                diff_obj = json.loads(diff_str)
+            except Exception:
+                diff_obj = {}
+            affected = self._apply_revert_diff_unlocked(orig_actor, diff_obj)
+            self.conn.execute("UPDATE kf2026_commits SET reverted = 1 WHERE rev = ?", (target_rev,))
+            new_rev, new_hash = self._record_kf_commit_unlocked(
+                "revert_commit",
+                "admin",
+                ip_h,
+                f"撤销提交 #{target_rev} ({chash}) · 回退 {affected} 项",
+                {"revertedRev": target_rev, "revertedHash": chash, "affected": affected},
+                now_ts,
+            )
+            self.conn.commit()
+            self._kf2026_cache = None
+            summary = self._build_kf2026_dict_unlocked()
+        return 200, {"ok": True, "revertedRev": target_rev, "commitRev": new_rev, "commitHash": new_hash, "summary": summary}
+
+    def kf2026_admin_reset(self, admin_key, rev, ip: str) -> tuple[int, dict]:
+        ok, code, err = self._verify_admin_key(admin_key, ip)
+        if not ok:
+            return code, {"ok": False, "error": err}
+        try:
+            target_rev = int(rev)
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error": "无效的版本号"}
+        now_ts = int(time.time())
+        ip_h = self._ip_hash(ip)
+        with self.lock:
+            if target_rev == 0:
+                snap = {"existing": [], "cards": [], "votes": []}
+                label = "初始空状态 (#0)"
+            else:
+                row = self.conn.execute(
+                    "SELECT commit_hash, snapshot_json FROM kf2026_commits WHERE rev = ?", (target_rev,)
+                ).fetchone()
+                if not row:
+                    return 404, {"ok": False, "error": f"提交 #{target_rev} 不存在"}
+                snap = json.loads(row[1])
+                label = f"#{target_rev} ({row[0]})"
+
+            self.conn.execute("DELETE FROM kf2026_existing")
+            self.conn.execute("DELETE FROM kf2026_cards")
+            self.conn.execute("DELETE FROM kf2026_votes")
+            for qid, freq, last_at in snap.get("existing", []):
+                self.conn.execute(
+                    "INSERT INTO kf2026_existing (q_id, freq, last_at) VALUES (?, ?, ?)",
+                    (qid, freq, last_at),
+                )
+            self.kf2026_card_types = {}
+            for c in snap.get("cards", []):
+                self.conn.execute(
+                    """
+                    INSERT INTO kf2026_cards (card_id, title, stem, answer_text, explanation, chapter, q_type, freq, created_at, last_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    tuple(c),
+                )
+                self.kf2026_card_types[c[0]] = c[6] if c[6] in VALID_KF_CARD_TYPES else "single"
+            for v in snap.get("votes", []):
+                self.conn.execute(
+                    "INSERT INTO kf2026_votes (actor_id, item_id, quota_sec, created_at) VALUES (?, ?, ?, ?)",
+                    tuple(v),
+                )
+            new_rev, new_hash = self._record_kf_commit_unlocked(
+                "reset_to_rev",
+                "admin",
+                ip_h,
+                f"整库回滚至版本 {label}",
+                {"resetToRev": target_rev},
+                now_ts,
+            )
+            self.conn.commit()
+            self._kf2026_cache = None
+            summary = self._build_kf2026_dict_unlocked()
+        return 200, {"ok": True, "resetToRev": target_rev, "commitRev": new_rev, "commitHash": new_hash, "summary": summary}
+
+    def kf2026_admin_purge_actor(self, admin_key, target_actor, ban_ip: bool, ip: str) -> tuple[int, dict]:
+        ok, code, err = self._verify_admin_key(admin_key, ip)
+        if not ok:
+            return code, {"ok": False, "error": err}
+        aid = str(target_actor or "").strip()
+        if not aid or aid == "admin":
+            return 400, {"ok": False, "error": "无效的提交者编号"}
+        now_ts = int(time.time())
+        ip_h = self._ip_hash(ip)
+        with self.lock:
+            rows = self.conn.execute(
+                """
+                SELECT rev, diff_json, ip_hash FROM kf2026_commits
+                WHERE actor_id = ? AND reverted = 0 AND action IN ('import_existing', 'create_card', 'upvote')
+                ORDER BY rev DESC
+                """,
+                (aid,),
+            ).fetchall()
+            reverted_revs = []
+            target_ip_hashes = set()
+            for r_rev, diff_str, r_iph in rows:
+                try:
+                    diff_obj = json.loads(diff_str)
+                except Exception:
+                    diff_obj = {}
+                self._apply_revert_diff_unlocked(aid, diff_obj)
+                self.conn.execute("UPDATE kf2026_commits SET reverted = 1 WHERE rev = ?", (r_rev,))
+                reverted_revs.append(r_rev)
+                if r_iph:
+                    target_ip_hashes.add(r_iph)
+
+            self.conn.execute(
+                "INSERT OR REPLACE INTO kf2026_banned (target, kind, reason, created_at) VALUES (?, 'actor', 'admin_purge', ?)",
+                (aid, now_ts),
+            )
+            if ban_ip:
+                for tiph in target_ip_hashes:
+                    self.conn.execute(
+                        "INSERT OR REPLACE INTO kf2026_banned (target, kind, reason, created_at) VALUES (?, 'ip', 'admin_purge', ?)",
+                        (tiph, now_ts),
+                    )
+            new_rev, new_hash = self._record_kf_commit_unlocked(
+                "purge_actor",
+                "admin",
+                ip_h,
+                f"封禁并清理提交者 {aid[:6]}（撤销 {len(reverted_revs)} 笔）",
+                {"purgedActor": aid, "revertedRevs": reverted_revs, "bannedIp": bool(ban_ip)},
+                now_ts,
+            )
+            self.conn.commit()
+            self._kf2026_cache = None
+            summary = self._build_kf2026_dict_unlocked()
+        return 200, {
+            "ok": True,
+            "purgedActor": aid,
+            "revertedCount": len(reverted_revs),
+            "commitRev": new_rev,
+            "commitHash": new_hash,
             "summary": summary,
         }
 
@@ -1351,6 +1724,8 @@ def make_handler(store: StatsStore):
             elif path in ("/kf2026", "/api/stats/kf2026"):
                 kf_tok = self.headers.get("X-KF-Token", "").strip()
                 self._send_bytes(200, store.get_kf2026_bytes(kf_tok or None))
+            elif path in ("/kf2026/commits", "/api/stats/kf2026/commits"):
+                self._send_bytes(200, store.get_kf2026_commits_bytes())
             elif path in ("/", "/summary", "/api/stats", "/api/stats/summary"):
                 self._send_bytes(200, store.get_summary_bytes())
             else:
@@ -1459,6 +1834,20 @@ def make_handler(store: StatsStore):
                     data.get("kfToken"),
                     data.get("captchaToken"),
                     data.get("captchaCode"),
+                )
+                self._send_json(code, res)
+            elif path in ("/kf2026/admin/verify", "/api/stats/kf2026/admin/verify"):
+                code, res = store.kf2026_admin_verify(data.get("adminKey"), ip)
+                self._send_json(code, res)
+            elif path in ("/kf2026/admin/revert", "/api/stats/kf2026/admin/revert"):
+                code, res = store.kf2026_admin_revert(data.get("adminKey"), data.get("rev"), ip)
+                self._send_json(code, res)
+            elif path in ("/kf2026/admin/reset", "/api/stats/kf2026/admin/reset"):
+                code, res = store.kf2026_admin_reset(data.get("adminKey"), data.get("rev"), ip)
+                self._send_json(code, res)
+            elif path in ("/kf2026/admin/purge-actor", "/api/stats/kf2026/admin/purge-actor"):
+                code, res = store.kf2026_admin_purge_actor(
+                    data.get("adminKey"), data.get("actorId"), bool(data.get("banIp", True)), ip
                 )
                 self._send_json(code, res)
             else:

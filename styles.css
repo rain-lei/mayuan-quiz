@@ -1233,6 +1233,59 @@ button, input, textarea, select {
   flex-wrap: wrap;
 }
 
+/* Git-style Commit History Rows */
+.kf-commit-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 15px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.kf-commit-row.reverted {
+  opacity: 0.6;
+}
+
+.kf-commit-row.reverted .kf-commit-summary {
+  text-decoration: line-through;
+}
+
+.kf-commit-left {
+  flex-shrink: 0;
+}
+
+.kf-commit-hash {
+  display: inline-block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary);
+  background: var(--primary-soft);
+  padding: 3px 8px;
+  border-radius: 5px;
+}
+
+.kf-commit-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.kf-commit-summary {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
+  line-height: 1.5;
+}
+
+.kf-commit-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
 .topic-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -3080,7 +3133,10 @@ kbd {
   .topic-grid { grid-template-columns: 1fr; gap: 10px; }
   .kf-featured-card { grid-template-columns: 1fr; padding: 14px; gap: 12px; }
   .kf-page-header { padding: 14px; }
-  .kf-page-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+  .kf-page-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .kf-commit-row { flex-direction: column; gap: 8px; }
+  .kf-commit-actions { width: 100%; }
+  .kf-commit-actions .btn { flex: 1; }
   .kf-tab { font-size: 12px; padding: 7px 4px; text-align: center; }
   .kf-workbench { grid-template-columns: minmax(0, 1fr); }
   .kf-filter-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }

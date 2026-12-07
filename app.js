@@ -160,6 +160,9 @@
     cards: [],    // [{ id, cardTitle, stem, answerText, explanation, chapter, qType, freq, createdAt, lastAt }]
     totalItems: 0,
     totalReports: 0,
+    commitCount: 0,
+    commits: [],
+    bannedCount: 0,
     limits: { ...KF2026_LIMITS },
     openAt: KF2026_OPEN_AT_DEFAULT,
     serverOffsetSec: 0,
@@ -240,6 +243,7 @@
     kf2026State.cards = Array.isArray(summary.cards) ? summary.cards : [];
     kf2026State.totalItems = Number(summary.totalItems) || Object.keys(kf2026State.existing).length + kf2026State.cards.length;
     kf2026State.totalReports = Number(summary.totalReports) || 0;
+    if (typeof summary.commitCount === "number") kf2026State.commitCount = summary.commitCount;
     if (summary.limits) kf2026State.limits = { ...KF2026_LIMITS, ...summary.limits };
     if (typeof summary.openAt === "number" && summary.openAt > 0) kf2026State.openAt = summary.openAt;
     if (typeof summary.serverNow === "number" && summary.serverNow > 0) {
@@ -356,6 +360,25 @@
       }
     } catch {
       if (!silent) showToast("暂时无法获取 2026 开发区真题数据");
+    }
+  }
+
+  async function fetchKf2026Commits(silent = true) {
+    if (!STATS_API_BASE) return;
+    try {
+      const resp = await fetch(`${STATS_API_BASE}/kf2026/commits?_=${Date.now()}`, { cache: "no-store" });
+      if (!resp.ok) return;
+      const res = await resp.json();
+      if (res && res.ok) {
+        kf2026State.commits = Array.isArray(res.commits) ? res.commits : [];
+        kf2026State.commitCount = Number(res.totalCommits) || kf2026State.commits.length;
+        kf2026State.bannedCount = Number(res.bannedCount) || 0;
+        if (runtime.view === "kf2026" && runtime.kf2026.tab === "commits") {
+          renderKf2026View();
+        }
+      }
+    } catch {
+      if (!silent) showToast("无法加载提交记录");
     }
   }
 
@@ -5171,6 +5194,7 @@
           <button type="button" class="kf-tab ${state.tab === "existing" ? "active" : ""}" data-kf-tab="existing">1. 选已有真题</button>
           <button type="button" class="kf-tab ${state.tab === "card" ? "active" : ""}" data-kf-tab="card">2. 新增知识卡片</button>
           <button type="button" class="kf-tab ${state.tab === "rank" ? "active" : ""}" data-kf-tab="rank">考频排行 (${kf2026State.totalItems})</button>
+          <button type="button" class="kf-tab ${state.tab === "commits" ? "active" : ""}" data-kf-tab="commits">提交记录 (${kf2026State.commitCount})</button>
         </div>
         ${lockBannerHtml}
       </div>
@@ -5343,7 +5367,7 @@
           </aside>
         </div>
       `;
-    } else {
+    } else if (state.tab === "rank") {
       const rankTokens = state.rankQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
       const allKf = getKf2026Questions(null).filter((q) => {
         if (state.rankFilter === "card" && !q.isKf2026) return false;
@@ -5411,6 +5435,86 @@
         <div class="sync-err hidden" id="kfRankErr" style="margin-bottom:10px;"></div>
         <div class="kf-full-list">${rankRows}</div>
       `;
+    } else {
+      // Tab 4: Git-style Commit History & Admin Revert/Reset
+      const adminKey = sessionStorage.getItem("mayuan_kf_admin_key") || "";
+      const isAdmin = Boolean(adminKey);
+      const commits = kf2026State.commits || [];
+      const actionLabelMap = {
+        import_existing: { text: "导入已有", cls: "tag-single" },
+        create_card: { text: "新增卡片", cls: "tag-short" },
+        upvote: { text: "考频+1", cls: "tag-kf" },
+        revert_commit: { text: "撤销提交", cls: "tag-warning" },
+        reset_to_rev: { text: "版本回滚", cls: "tag-danger" },
+        purge_actor: { text: "清理封禁", cls: "tag-danger" },
+      };
+
+      const rowsHtml = commits.length
+        ? commits
+            .map((c) => {
+              const am = actionLabelMap[c.action] || { text: c.action, cls: "tag-neutral" };
+              const isUserCommit = ["import_existing", "create_card", "upvote"].includes(c.action);
+              const dtStr = c.createdAt ? formatSyncTime(c.createdAt) : "";
+              const adminBtns = isAdmin
+                ? `
+                  <div class="kf-commit-actions">
+                    ${
+                      isUserCommit && !c.reverted
+                        ? `<button type="button" class="btn btn-sm btn-danger-outline" data-kf-revert="${c.rev}" title="仅撤销这一笔提交，不影响后续正常提交">撤销此笔</button>`
+                        : ""
+                    }
+                    <button type="button" class="btn btn-sm" data-kf-reset="${c.rev}" title="将整个2026开发区题库恢复到此次提交后的状态">回滚到此版</button>
+                    ${
+                      isUserCommit && c.actorId && c.actorId !== "admin"
+                        ? `<button type="button" class="btn btn-sm btn-danger-outline" data-kf-purge="${escHtml(c.actorId)}" title="一键撤销此人的全部提交并封禁">清理此人</button>`
+                        : ""
+                    }
+                  </div>
+                `
+                : "";
+              return `
+                <div class="kf-commit-row ${c.reverted ? "reverted" : ""}">
+                  <div class="kf-commit-left">
+                    <span class="kf-commit-hash">#${c.rev} · ${escHtml(c.hash)}</span>
+                  </div>
+                  <div class="kf-commit-main">
+                    <div class="kf-pick-tags">
+                      <span class="tag ${am.cls}">${am.text}</span>
+                      ${c.reverted ? `<span class="tag tag-neutral">已撤销</span>` : ""}
+                      <span class="tag tag-neutral">提交者 ${escHtml(c.actorShort)}${c.ipShort ? ` / ${escHtml(c.ipShort)}` : ""}</span>
+                      <span style="font-size:12px;color:var(--text-muted);">${escHtml(dtStr)}</span>
+                    </div>
+                    <div class="kf-commit-summary">${escHtml(c.summary)}</div>
+                  </div>
+                  ${adminBtns}
+                </div>
+              `;
+            })
+            .join("")
+        : `<div class="kf-empty-hint" style="padding:26px;text-align:center;">${STATS_API_BASE ? "暂无提交记录。每次真题导入都会生成一条可追溯、可回退的快照记录。" : "离线模式暂不记录云端版本日志，请在在线站点查看。"}</div>`;
+
+      bodyHtml = `
+        <div class="card kf-rank-toolbar">
+          <div style="font-size:13px;color:var(--text-secondary);">
+            共 <strong>${kf2026State.commitCount}</strong> 条版本快照（支持单笔精准撤销 revert 与整库版本回滚 reset${kf2026State.bannedCount ? ` · 已拦截封禁 ${kf2026State.bannedCount} 项` : ""}）
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" id="kfRefreshCommitsBtn">↻ 刷新记录</button>
+            ${
+              !isAdmin
+                ? `<div style="display:flex;gap:6px;align-items:center;">
+                     <input type="password" class="sync-input" id="kfAdminKeyInput" placeholder="输入管理口令解锁回退" style="max-width:170px;height:32px;font-size:12.5px;" />
+                     <button type="button" class="btn btn-primary btn-sm" id="kfAdminUnlockBtn">解锁管理</button>
+                   </div>`
+                : `<button type="button" class="btn btn-sm btn-danger-outline" id="kfResetZeroBtn">回滚到初始空库 (#0)</button>
+                   <button type="button" class="btn btn-sm" id="kfExportCommitsBtn">导出日志 JSON</button>
+                   <button type="button" class="btn btn-sm" id="kfAdminLockBtn">退出管理</button>`
+            }
+          </div>
+        </div>
+        <div class="sync-err hidden" id="kfCommitsErr" style="margin-bottom:10px;"></div>
+        <div class="kf-full-list">${rowsHtml}</div>
+      `;
     }
 
     container.innerHTML = `${headerHtml}${bodyHtml}`;
@@ -5436,6 +5540,7 @@
       btn.addEventListener("click", () => {
         state.tab = btn.dataset.kfTab;
         renderKf2026View();
+        if (state.tab === "commits") fetchKf2026Commits(true);
       });
     });
 
@@ -6100,7 +6205,7 @@
           }
         });
       }
-    } else {
+    } else if (state.tab === "rank") {
       const capCtrl = setupCaptcha("kfRank");
       container.querySelectorAll("[data-kf-rfilter]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -6147,6 +6252,162 @@
           );
         });
       }
+    } else {
+      const errEl = document.getElementById("kfCommitsErr");
+      const refBtn = document.getElementById("kfRefreshCommitsBtn");
+      if (refBtn) {
+        refBtn.addEventListener("click", () => {
+          fetchKf2026Commits(false);
+          fetchKf2026(true);
+          showToast("已刷新提交记录");
+        });
+      }
+      const unlockBtn = document.getElementById("kfAdminUnlockBtn");
+      if (unlockBtn) {
+        unlockBtn.addEventListener("click", async () => {
+          const inp = document.getElementById("kfAdminKeyInput");
+          const key = ((inp && inp.value) || "").trim();
+          if (errEl) errEl.classList.add("hidden");
+          if (!key) {
+            if (errEl) {
+              errEl.textContent = "请输入管理口令";
+              errEl.classList.remove("hidden");
+            }
+            return;
+          }
+          try {
+            const resp = await fetch(`${STATS_API_BASE}/kf2026/admin/verify`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ adminKey: key }),
+            });
+            const res = await resp.json();
+            if (!resp.ok || !res.ok) {
+              if (errEl) {
+                errEl.textContent = res.error || "口令校验失败";
+                errEl.classList.remove("hidden");
+              }
+              return;
+            }
+            sessionStorage.setItem("mayuan_kf_admin_key", key);
+            showToast("已解锁管理回退权限");
+            renderKf2026View();
+          } catch {
+            if (errEl) {
+              errEl.textContent = "网络异常，无法校验";
+              errEl.classList.remove("hidden");
+            }
+          }
+        });
+      }
+      const lockBtn = document.getElementById("kfAdminLockBtn");
+      if (lockBtn) {
+        lockBtn.addEventListener("click", () => {
+          sessionStorage.removeItem("mayuan_kf_admin_key");
+          showToast("已退出管理模式");
+          renderKf2026View();
+        });
+      }
+      const expBtn = document.getElementById("kfExportCommitsBtn");
+      if (expBtn) {
+        expBtn.addEventListener("click", () => {
+          const blob = new Blob([JSON.stringify(kf2026State.commits || [], null, 2)], { type: "application/json" });
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = `kf2026-commits-${todayStr()}.json`;
+          a.click();
+          URL.revokeObjectURL(a.href);
+        });
+      }
+
+      const runAdminAction = async (endpoint, payload, okMsg) => {
+        const key = sessionStorage.getItem("mayuan_kf_admin_key") || "";
+        if (errEl) errEl.classList.add("hidden");
+        try {
+          const resp = await fetch(`${STATS_API_BASE}/kf2026/admin/${endpoint}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ adminKey: key, ...payload }),
+          });
+          const res = await resp.json();
+          if (!resp.ok || !res.ok) {
+            if (errEl) {
+              errEl.textContent = res.error || "操作失败";
+              errEl.classList.remove("hidden");
+            }
+            return;
+          }
+          if (res.summary) applyKf2026Summary(res.summary);
+          await fetchKf2026Commits(true);
+          showToast(okMsg);
+          renderKf2026View();
+        } catch {
+          if (errEl) {
+            errEl.textContent = "网络异常，请稍后再试";
+            errEl.classList.remove("hidden");
+          }
+        }
+      };
+
+      const rst0 = document.getElementById("kfResetZeroBtn");
+      if (rst0) {
+        rst0.addEventListener("click", () => {
+          openModal("确认回滚至初始空库 (#0)？", "<p>此操作会将 2026 开发区真题与考频清空为初始状态（历史版本快照仍保留，可随时再回滚恢复）。</p>", [
+            { text: "取消" },
+            {
+              text: "确认回滚",
+              cls: "btn-primary",
+              onClick: () => runAdminAction("reset", { rev: 0 }, "已回滚至初始空库 (#0)"),
+            },
+          ]);
+        });
+      }
+
+      container.querySelectorAll("[data-kf-revert]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const rev = Number(btn.dataset.kfRevert);
+          openModal(`确认撤销提交 #${rev}？`, "<p>仅撤销这一笔提交的新增考频/卡片，不影响后续其他同学的正常提交。</p>", [
+            { text: "取消" },
+            {
+              text: "确认撤销",
+              cls: "btn-primary",
+              onClick: () => runAdminAction("revert", { rev }, `已精准撤销提交 #${rev}`),
+            },
+          ]);
+        });
+      });
+
+      container.querySelectorAll("[data-kf-reset]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const rev = Number(btn.dataset.kfReset);
+          openModal(`确认回滚至版本 #${rev}？`, "<p>将整个 2026 开发区真题专题恢复到该次提交完成时的完整快照。</p>", [
+            { text: "取消" },
+            {
+              text: "确认回滚",
+              cls: "btn-primary",
+              onClick: () => runAdminAction("reset", { rev }, `已整库回滚至版本 #${rev}`),
+            },
+          ]);
+        });
+      });
+
+      container.querySelectorAll("[data-kf-purge]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const actorId = btn.dataset.kfPurge;
+          openModal(
+            `封禁并清理提交者 ${actorId.slice(0, 6)}？`,
+            "<p>将一次性撤销该提交者的全部未撤销导入记录，并封禁其设备与 IP 哈希以防继续恶意加题。</p>",
+            [
+              { text: "取消" },
+              {
+                text: "确认封禁清理",
+                cls: "btn-primary",
+                onClick: () => runAdminAction("purge-actor", { actorId, banIp: true }, `已封禁并清理提交者 ${actorId.slice(0, 6)}`),
+              },
+            ]
+          );
+        });
+      });
     }
   }
 
