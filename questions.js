@@ -6009,7 +6009,8 @@ window.QUESTION_BANK = [
     "needsReview": false,
     "is2025": true,
     "chapter": "第六章",
-    "source": "第六章 第一节 · 一、社会主义从空想到科学（教材 p.280）"
+    "source": "第六章 第一节 · 一、社会主义从空想到科学（教材 p.280）",
+    "is2026": true
   },
   {
     "id": "single-174",
@@ -7038,6 +7039,80 @@ window.QUESTION_BANK = [
     "source": "第二章 第一节 · 二、实践的本质与基本结构（教材 p.75）"
   },
   {
+    "id": "r2026-s19",
+    "section": "single",
+    "number": 301,
+    "stem": "毛泽东指出：“我们的实践证明：感觉到了的东西，我们不能立刻理解它，只有理解了的东西才更深刻地感觉它。”这句话主要说明（  ）。",
+    "options": [
+      {
+        "key": "A",
+        "text": "感性认识是不可靠的，只有理性认识才是可靠的"
+      },
+      {
+        "key": "B",
+        "text": "理性认识不仅以感性认识为基础，而且能够指导和深化感性认识"
+      },
+      {
+        "key": "C",
+        "text": "感性认识和理性认识是相互割裂、互不相干的"
+      },
+      {
+        "key": "D",
+        "text": "理性认识可以脱离感性认识直接产生"
+      }
+    ],
+    "answers": [
+      "B"
+    ],
+    "acceptedSets": null,
+    "multiSelect": false,
+    "multiInSingle": false,
+    "explanation": "2023年版教材第二章第二节（引自毛泽东《实践论》）：感性认识有待于发展和深化为理性认识，同时感性认识和理性认识相互渗透、相互包含——感性中渗透着理性的因素，感觉只解决现象问题，理论才解决本质问题；一旦上升到理性认识（“理解了”），就能在理性指导下更深刻、更准确地把握感性材料（B正确）。A否定感性认识、C割裂二者辩证统一、D属于唯理论错误。",
+    "extra": "",
+    "needsReview": false,
+    "is2026": true,
+    "reconstructed": true,
+    "chapter": "第二章",
+    "source": "第二章 第二节 · 一、认识的本质与过程（感性认识与理性认识的辩证关系）"
+  },
+  {
+    "id": "r2026-s20",
+    "section": "single",
+    "number": 302,
+    "stem": "关于马克思、恩格斯经典著作的表述，下列说法正确的是（  ）。",
+    "options": [
+      {
+        "key": "A",
+        "text": "《资本论》第一卷系统阐述了剩余价值理论，揭示了资本主义生产方式的秘密"
+      },
+      {
+        "key": "B",
+        "text": "《神圣家族》首次全面系统地阐述了马克思主义理论体系的三个主要组成部分"
+      },
+      {
+        "key": "C",
+        "text": "《共产党宣言》是马克思和恩格斯于1844年合著的第一部著作"
+      },
+      {
+        "key": "D",
+        "text": "《德意志意识形态》首次系统阐述了剩余价值理论"
+      }
+    ],
+    "answers": [
+      "A"
+    ],
+    "acceptedSets": null,
+    "multiSelect": false,
+    "multiInSingle": false,
+    "explanation": "2026高频易混著作辨析：①《资本论》第一卷（1867年）系统阐述了剩余价值理论，揭示了资本主义生产方式的秘密，A正确；②1844年马恩合著的第一部著作是《神圣家族》，并非全面系统阐述马克思主义三部分的著作（系统阐述三部分的是恩格斯1876—1878年的《反杜林论》），故B、C均错误；③《德意志意识形态》首次比较系统阐述的是历史唯物主义基本原理，而非剩余价值理论，D错误。",
+    "extra": "",
+    "needsReview": false,
+    "is2026": true,
+    "reconstructed": true,
+    "chapter": "导论",
+    "source": "导论 · 二、马克思主义的创立与发展（经典著作辨析）"
+  },
+  {
     "id": "r2025-s1",
     "section": "single",
     "number": 196,
@@ -7069,7 +7144,7 @@ window.QUESTION_BANK = [
     "explanation": "源自2025.12.14真题共享第106题。实现共产主义远大理想是马克思主义的最高价值追求，人生价值的最终归宿应统一于为人民服务、投身中国特色社会主义伟大事业与追求共产主义远大理想之中（B正确），A、C、D均偏离马克思主义价值观。",
     "extra": "",
     "needsReview": false,
-    "is2026": false,
+    "is2026": true,
     "reconstructed": true,
     "is2025": true,
     "chapter": "第七章",
@@ -11089,7 +11164,8 @@ window.QUESTION_BANK = [
     "extra": "",
     "needsReview": false,
     "chapter": "导论",
-    "source": "导论 · 一、什么是马克思主义（教材 p.2）"
+    "source": "导论 · 一、什么是马克思主义（教材 p.2）",
+    "is2026": true
   },
   {
     "id": "multiple-9",
@@ -12304,7 +12380,8 @@ window.QUESTION_BANK = [
     "extra": "",
     "needsReview": false,
     "chapter": "第一章",
-    "source": "第一章 第一节 · 二、物质与意识的辩证关系（教材 p.33）"
+    "source": "第一章 第一节 · 二、物质与意识的辩证关系（教材 p.33）",
+    "is2026": true
   },
   {
     "id": "multiple-39",
@@ -12547,7 +12624,8 @@ window.QUESTION_BANK = [
     "needsReview": false,
     "inReviewPdf": true,
     "chapter": "第二章",
-    "source": "第二章 第一节 · 四、实践与认识的辩证运动及其规律（教材 p.90）"
+    "source": "第二章 第一节 · 四、实践与认识的辩证运动及其规律（教材 p.90）",
+    "is2026": true
   },
   {
     "id": "multiple-45",
@@ -16372,6 +16450,165 @@ window.QUESTION_BANK = [
     "source": "第五章 第二节 · 一、第二次世界大战后资本主义的变化及其实质（教材 p.264）"
   },
   {
+    "id": "r2026-m19",
+    "section": "multiple",
+    "number": 149,
+    "stem": "在剩余价值分为积累基金和消费基金的比例不变的条件下，影响资本积累规模大小的因素包括（  ）。",
+    "options": [
+      {
+        "key": "A",
+        "text": "对工人的剥削程度"
+      },
+      {
+        "key": "B",
+        "text": "劳动生产率的高低"
+      },
+      {
+        "key": "C",
+        "text": "所用资本和所费资本之间的差额"
+      },
+      {
+        "key": "D",
+        "text": "资本家垫付资本的大小"
+      }
+    ],
+    "answers": [
+      "A",
+      "B",
+      "C",
+      "D"
+    ],
+    "acceptedSets": null,
+    "multiSelect": true,
+    "multiInSingle": false,
+    "explanation": "2023年版教材第四章明确指出：资本积累的源泉是剩余价值；在剩余价值分割比例不变的前提下，决定资本积累规模大小的四个因素是：①对工人的剥削程度（A）；②劳动生产率的高低（B）；③所用资本和所费资本之间的差额（C）；④资本家垫付资本的大小（D）。注意区分：题干问“源泉”选剩余价值，问“决定/影响规模的因素”选ABCD四项。",
+    "extra": "",
+    "needsReview": false,
+    "is2026": true,
+    "reconstructed": true,
+    "chapter": "第四章",
+    "source": "第四章 第二节 · 三、资本积累（教材 p.215—216）"
+  },
+  {
+    "id": "r2026-m20",
+    "section": "multiple",
+    "number": 150,
+    "stem": "国家垄断资本主义的主要形式及国家干预、调控经济的手段包括（  ）。",
+    "options": [
+      {
+        "key": "A",
+        "text": "国家所有并直接经营的企业及国家与私人共有、合营企业"
+      },
+      {
+        "key": "B",
+        "text": "国家通过多种形式参与私人垄断资本的再生产过程"
+      },
+      {
+        "key": "C",
+        "text": "通过财政政策、货币政策等经济手段实施宏观调节"
+      },
+      {
+        "key": "D",
+        "text": "通过反托拉斯法、公共事业规制、社会经济规制实施微观规制"
+      }
+    ],
+    "answers": [
+      "A",
+      "B",
+      "C",
+      "D"
+    ],
+    "acceptedSets": null,
+    "multiSelect": true,
+    "multiInSingle": false,
+    "explanation": "2023年版教材第五章第一节（p.245—246）指出，国家垄断资本主义有五种主要形式：①国家所有并直接经营的企业；②国家与私人共有、合营企业（A）；③国家通过多种形式参与私人垄断资本的再生产过程（如政府采购、财政补贴、税收优惠等，B）；④宏观调节（主要运用财政政策与货币政策等经济手段，C）；⑤微观规制（主要运用法律和行政手段，包括反托拉斯法、公共事业规制、社会经济规制，D）。ABCD全选。",
+    "extra": "",
+    "needsReview": false,
+    "is2026": true,
+    "reconstructed": true,
+    "chapter": "第五章",
+    "source": "第五章 第一节 · 二、垄断资本主义的发展（国家垄断资本主义主要形式，教材 p.245—246）"
+  },
+  {
+    "id": "r2026-m21",
+    "section": "multiple",
+    "number": 151,
+    "stem": "进入垄断资本主义及当代资本主义阶段后，资本主义社会面临的主要矛盾包括（  ）。",
+    "options": [
+      {
+        "key": "A",
+        "text": "资本主义国家内部无产阶级与资产阶级的矛盾"
+      },
+      {
+        "key": "B",
+        "text": "发达资本主义国家与发展中国家之间的矛盾"
+      },
+      {
+        "key": "C",
+        "text": "发达资本主义国家之间的矛盾"
+      },
+      {
+        "key": "D",
+        "text": "垄断资本与中小资本的矛盾"
+      }
+    ],
+    "answers": [
+      "A",
+      "B",
+      "C"
+    ],
+    "acceptedSets": null,
+    "multiSelect": true,
+    "multiInSingle": false,
+    "explanation": "资本主义进入垄断阶段后，资本主义基本矛盾进一步深化并向全球扩展，集中表现为三大主要社会矛盾：资本主义国家内部无产阶级与资产阶级的矛盾（A）、发达资本主义国家与发展中国家的矛盾（B）、发达资本主义国家之间的矛盾（C）。“垄断资本与中小资本的矛盾”（D）属于资产阶级内部不同资本集团的局部竞争矛盾，不属于三大主要矛盾，不选。",
+    "extra": "",
+    "needsReview": false,
+    "is2026": true,
+    "reconstructed": true,
+    "chapter": "第五章",
+    "source": "第五章 第一节 · 二、垄断资本主义的发展与主要矛盾"
+  },
+  {
+    "id": "r2026-m22",
+    "section": "multiple",
+    "number": 152,
+    "stem": "马克思主义在中国的创新发展（马克思主义中国化时代化）主要体现在（  ）。",
+    "options": [
+      {
+        "key": "A",
+        "text": "坚持把马克思主义基本原理同中国具体实际相结合"
+      },
+      {
+        "key": "B",
+        "text": "坚持把马克思主义基本原理同中华优秀传统文化相结合"
+      },
+      {
+        "key": "C",
+        "text": "创立了毛泽东思想，形成了中国特色社会主义理论体系"
+      },
+      {
+        "key": "D",
+        "text": "创立了习近平新时代中国特色社会主义思想，实现马克思主义中国化时代化新的飞跃"
+      }
+    ],
+    "answers": [
+      "A",
+      "B",
+      "C",
+      "D"
+    ],
+    "acceptedSets": null,
+    "multiSelect": true,
+    "multiInSingle": false,
+    "explanation": "2023年版教材导论指出：马克思主义只有本土化才能落地生根，只有时代化才能充满生机。中国共产党坚持“两个结合”（同中国具体实际相结合、同中华优秀传统文化相结合，A、B），不断推进马克思主义中国化时代化，实现了三次历史性飞跃，先后创立毛泽东思想、形成中国特色社会主义理论体系（C），并在新时代创立习近平新时代中国特色社会主义思想（D）。ABCD全选。",
+    "extra": "",
+    "needsReview": false,
+    "is2026": true,
+    "reconstructed": true,
+    "chapter": "导论",
+    "source": "导论 · 二、马克思主义的创立与发展（马克思主义中国化时代化）"
+  },
+  {
     "id": "rpdf-m1",
     "section": "multiple",
     "number": 142,
@@ -17689,7 +17926,8 @@ window.QUESTION_BANK = [
     ],
     "relatedIds": [
       "multiple-41"
-    ]
+    ],
+    "is2026": true
   },
   {
     "id": "r2026-q1",

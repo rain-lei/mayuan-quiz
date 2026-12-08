@@ -2694,9 +2694,13 @@ kbd {
 .community-card {
   padding: 20px 24px;
   display: grid;
-  grid-template-columns: 1fr 1.35fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
   gap: 22px;
   align-items: center;
+}
+
+.community-card > * {
+  min-width: 0;
 }
 
 .community-meta {
@@ -2724,10 +2728,15 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 7px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .hard-row {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   text-align: left;
   border: 1px solid var(--border);
   background: var(--bg);
@@ -2762,7 +2771,8 @@ kbd {
 .hard-rate.rate-low { background: var(--danger-soft); color: var(--danger); }
 
 .hard-stem {
-  flex: 1;
+  flex: 1 1 0%;
+  min-width: 0;
   font-size: 13px;
   color: var(--text);
   white-space: nowrap;
@@ -2980,7 +2990,7 @@ kbd {
     grid-template-columns: repeat(2, 1fr);
   }
   .community-card {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

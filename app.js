@@ -1236,10 +1236,10 @@
       {
         key: "2026",
         tone: "tone-orange",
-        title: "2026 真题",
-        desc: "2026 真题与回忆整理题",
+        title: "2026 共享真题",
+        desc: "2026 共享题库回忆整理版",
         qs: filteredPool.filter((q) => q.is2026),
-        practiceTitle: `2026 真题${filterSuffix}`,
+        practiceTitle: `2026 共享真题${filterSuffix}`,
       },
       {
         key: "2025",
