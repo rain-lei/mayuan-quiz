@@ -451,6 +451,7 @@
     kf2026: {
       tab: "existing", // existing | card | rank
       query: "",
+      searchScope: "all", // all | options | stem
       secFilter: "all",
       chapterFilter: "all",
       conceptTag: "",
@@ -5110,13 +5111,14 @@
   }
 
   function findSimilarKfQuestions(rawStem, limit = 4) {
-    const clean = (rawStem || "").replace(/[\s，。？！、；：“”‘’（）()\[\]【】,.?!:;]+/g, "").toLowerCase();
+    const clean = (rawStem || "").replace(/[\s，。？！、；：“”‘’（）()\[\]【】·,.?!:;]+/g, "").toLowerCase();
     if (clean.length < 3) return [];
     const grams = new Set();
     for (let i = 0; i <= clean.length - 3; i++) grams.add(clean.slice(i, i + 3));
     const scored = [];
     for (const q of getAllSearchableQuestions()) {
-      const hay = ((q.stem || "") + (q.cardTitle || "")).replace(/[\s，。？！、；：“”‘’（）()\[\]【】,.?!:;]+/g, "").toLowerCase();
+      const optStr = q.options ? q.options.map((o) => o.text).join("") : "";
+      const hay = ((q.stem || "") + (q.cardTitle || "") + optStr).replace(/[\s，。？！、；：“”‘’（）()\[\]【】·,.?!:;]+/g, "").toLowerCase();
       if (!hay) continue;
       if (hay.includes(clean.slice(0, Math.min(10, clean.length)))) {
         scored.push({ q, score: 100 });
@@ -5228,7 +5230,12 @@
           <div>
             <div class="card kf-filter-card">
               <div class="kf-filter-grid">
-                <input type="search" class="sync-input" id="kfExistSearch" placeholder="搜索题干、选项、解析关键词（支持空格多词）..." value="${escHtml(state.query)}" />
+                <input type="search" class="sync-input" id="kfExistSearch" placeholder="搜题干或选项里的关键词（如 亚当斯密、剩余价值，支持空格多词）..." value="${escHtml(state.query)}" />
+                <select class="filter-select" id="kfExistScope" title="选择搜索范围">
+                  <option value="all" ${state.searchScope === "all" ? "selected" : ""}>题干+选项+解析</option>
+                  <option value="options" ${state.searchScope === "options" ? "selected" : ""}>仅搜选项关键词</option>
+                  <option value="stem" ${state.searchScope === "stem" ? "selected" : ""}>仅搜题干</option>
+                </select>
                 <select class="filter-select" id="kfExistSec">
                   <option value="all" ${state.secFilter === "all" ? "selected" : ""}>全部题型</option>
                   <option value="single" ${state.secFilter === "single" ? "selected" : ""}>单选题</option>
@@ -5719,36 +5726,67 @@
         }
       };
 
+      const normSearchStr = (s) =>
+        String(s || "")
+          .toLowerCase()
+          .replace(/[·•\s，。？！、；：“”‘’（）()\[\]【】,.?!:;\-_'"`]/g, "");
+
       const refreshExistList = () => {
         const listArea = document.getElementById("kfListArea");
         const countText = document.getElementById("kfMatchCountText");
         if (!listArea) return;
-        const tokens = state.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-        const matches = QUESTIONS.filter((q) => {
-          const qsec = getQuestionQuotaSec(q);
-          if (state.secFilter !== "all" && qsec !== state.secFilter) return false;
-          if (state.chapterFilter !== "all" && q.chapter !== state.chapterFilter) return false;
-          if (state.hideReported && myVotedSet.has(q.id)) return false;
-          if (state.conceptTag && !matchQuestionConceptTag(q, state.conceptTag)) return false;
-          if (tokens.length) {
-            const hay = [
-              q.stem,
-              q.cardTitle || "",
-              q.options ? q.options.map((o) => o.text).join(" ") : "",
-              q.explanation || "",
-              q.chapter || "",
-              `#${q.number}`,
-            ]
-              .join(" ")
-              .toLowerCase();
-            return tokens.every((t) => hay.includes(t));
-          }
-          return true;
-        });
+        const rawTokens = state.query.trim().split(/[\s，,、]+/).filter(Boolean);
+        const normTokens = rawTokens.map(normSearchStr).filter(Boolean);
+        const scope = state.searchScope || "all";
 
-        const shown = matches.slice(0, state.limit);
+        const scoredMatches = [];
+        for (const q of QUESTIONS) {
+          const qsec = getQuestionQuotaSec(q);
+          if (state.secFilter !== "all" && qsec !== state.secFilter) continue;
+          if (state.chapterFilter !== "all" && q.chapter !== state.chapterFilter) continue;
+          if (state.hideReported && myVotedSet.has(q.id)) continue;
+          if (state.conceptTag && !matchQuestionConceptTag(q, state.conceptTag)) continue;
+
+          if (!normTokens.length) {
+            scoredMatches.push({ q, score: 0, hitOpt: false, hitStem: false });
+            continue;
+          }
+
+          const stemNorm = normSearchStr((q.stem || "") + " " + (q.cardTitle || ""));
+          const optsNorm = normSearchStr(q.options ? q.options.map((o) => o.text).join(" ") : "");
+          const extraNorm = normSearchStr(
+            [q.answerText || "", Array.isArray(q.keyPoints) ? q.keyPoints.join(" ") : "", q.explanation || "", q.chapter || "", `#${q.number}`].join(" ")
+          );
+
+          if (scope === "options") {
+            if (!optsNorm || !normTokens.every((t) => optsNorm.includes(t))) continue;
+            scoredMatches.push({ q, score: 120, hitOpt: true, hitStem: false });
+          } else if (scope === "stem") {
+            if (!normTokens.every((t) => stemNorm.includes(t))) continue;
+            scoredMatches.push({ q, score: 120, hitOpt: false, hitStem: true });
+          } else {
+            const combined = stemNorm + " " + optsNorm + " " + extraNorm;
+            if (!normTokens.every((t) => combined.includes(t))) continue;
+            const hitOpt = Boolean(optsNorm) && normTokens.some((t) => optsNorm.includes(t));
+            const allInOpt = Boolean(optsNorm) && normTokens.every((t) => optsNorm.includes(t));
+            const hitStem = normTokens.some((t) => stemNorm.includes(t));
+            const allInStem = normTokens.every((t) => stemNorm.includes(t));
+            let score = 10;
+            if (allInStem) score += 100;
+            else if (hitStem) score += 50;
+            if (allInOpt) score += 95;
+            else if (hitOpt) score += 55;
+            scoredMatches.push({ q, score, hitOpt, hitStem });
+          }
+        }
+
+        if (normTokens.length) {
+          scoredMatches.sort((a, b) => b.score - a.score);
+        }
+
+        const shown = scoredMatches.slice(0, state.limit);
         if (countText) {
-          countText.textContent = `匹配 ${matches.length} 题（已展示 ${shown.length} 题）`;
+          countText.textContent = `匹配 ${scoredMatches.length} 题（已展示 ${shown.length} 题）`;
         }
         if (!shown.length) {
           listArea.innerHTML = `
@@ -5760,25 +5798,27 @@
           return;
         }
 
-        const qStr = state.query.trim();
+        const qStr = rawTokens.join(" ");
         listArea.innerHTML = `
           <div class="kf-full-list">
             ${shown
-              .map((q) => {
+              .map(({ q, hitOpt }) => {
                 const qsec = getQuestionQuotaSec(q);
                 const already = myVotedSet.has(q.id);
                 const checked = state.selectedIds.has(q.id);
                 const freq = getKf2026Freq(q.id);
                 const secM = SECTION_META[q.section];
+                const shouldShowOpts = state.showOptions || hitOpt;
                 const optsHtml =
-                  state.showOptions && q.options && q.options.length
+                  shouldShowOpts && q.options && q.options.length
                     ? `<div class="kf-pick-opts">${q.options
-                        .map(
-                          (o) =>
-                            `<div class="kf-pick-opt ${q.answers && q.answers.includes(o.key) ? "is-ans" : ""}">${o.key}. ${highlightText(o.text, qStr)}</div>`
-                        )
+                        .map((o) => {
+                          const optNorm = normSearchStr(o.text);
+                          const isOptMatch = normTokens.length > 0 && normTokens.some((t) => optNorm.includes(t));
+                          return `<div class="kf-pick-opt ${q.answers && q.answers.includes(o.key) ? "is-ans" : ""} ${isOptMatch ? "is-match" : ""}">${o.key}. ${highlightText(o.text, qStr)}</div>`;
+                        })
                         .join("")}</div>`
-                    : state.showOptions && q.section === "judge"
+                    : shouldShowOpts && q.section === "judge"
                     ? `<div class="kf-pick-opts"><div class="kf-pick-opt is-ans">参考答案：${q.answer ? "正确 ✓" : "错误 ✕"}</div></div>`
                     : "";
                 return `
@@ -5789,6 +5829,7 @@
                         <span class="tag ${secM.tagClass}">${getQuotaSecLabel(qsec)}</span>
                         <span class="tag tag-neutral">#${q.number}</span>
                         ${q.chapter ? `<span class="tag tag-neutral">${escHtml(q.chapter)}</span>` : ""}
+                        ${hitOpt ? `<span class="tag tag-kf">命中选项</span>` : ""}
                         ${freq > 0 ? `<span class="tag tag-kf">开发区考频 ×${freq}</span>` : ""}
                         ${already ? `<span class="tag tag-judge">我已上报</span>` : ""}
                       </div>
@@ -5801,8 +5842,8 @@
               .join("")}
           </div>
           ${
-            matches.length > shown.length
-              ? `<div style="text-align:center;margin-top:14px;"><button type="button" class="btn" id="kfLoadMoreBtn">加载更多（剩余 ${matches.length - shown.length} 题）</button></div>`
+            scoredMatches.length > shown.length
+              ? `<div style="text-align:center;margin-top:14px;"><button type="button" class="btn" id="kfLoadMoreBtn">加载更多（剩余 ${scoredMatches.length - shown.length} 题）</button></div>`
               : ""
           }
         `;
@@ -5851,6 +5892,14 @@
       if (searchEl) {
         searchEl.addEventListener("input", () => {
           state.query = searchEl.value;
+          state.limit = 40;
+          refreshExistList();
+        });
+      }
+      const scopeEl = document.getElementById("kfExistScope");
+      if (scopeEl) {
+        scopeEl.addEventListener("change", () => {
+          state.searchScope = scopeEl.value;
           state.limit = 40;
           refreshExistList();
         });

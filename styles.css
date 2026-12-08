@@ -891,8 +891,8 @@ button, input, textarea, select {
 
 .kf-filter-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 124px 136px;
-  gap: 10px;
+  grid-template-columns: minmax(0, 1fr) 140px 110px 124px;
+  gap: 8px;
   margin-bottom: 10px;
 }
 
@@ -1009,6 +1009,13 @@ button, input, textarea, select {
 .kf-pick-opt.is-ans {
   color: var(--success);
   font-weight: 600;
+}
+
+.kf-pick-opt.is-match {
+  background: var(--warning-soft);
+  border-radius: 4px;
+  padding: 2px 5px;
+  margin: -2px -5px;
 }
 
 /* Sticky Right Sidebar Cart */
